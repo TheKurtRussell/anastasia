@@ -64,6 +64,7 @@ static void show_home(void);
 static void show_clock(void);
 static void show_settings(void);
 static void show_touchcal(void);
+static void show_touchdiag(void);
 static void cal_pressing_cb(lv_event_t *e);
 
 /* Touch calibration (orientation). Raw panel coords are accurate; what can be
@@ -76,6 +77,9 @@ static lv_obj_t *s_cal_readout = NULL;  /* live x/y + result label             *
 static lv_obj_t *s_cal_cross = NULL;    /* tap-target marker (on s_root)       */
 static lv_obj_t *s_cal_prompt = NULL;   /* "tap marker N of 4" (on s_root)     */
 static lv_obj_t *s_cal_catch = NULL;    /* full-screen press catcher (on s_root)*/
+static lv_timer_t *s_diag_timer = NULL; /* diagnostic poll timer               */
+static lv_obj_t *s_diag_lbl = NULL;     /* diagnostic raw/range/map readout     */
+static int s_rxmin, s_rxmax, s_rymin, s_rymax;  /* raw range seen while dragging */
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
 
@@ -188,6 +192,8 @@ static void clear_content(void)
     if (s_cal_cross)  { lv_obj_delete(s_cal_cross);  s_cal_cross = NULL; }
     if (s_cal_prompt) { lv_obj_delete(s_cal_prompt); s_cal_prompt = NULL; }
     if (s_cal_catch)  { lv_obj_delete(s_cal_catch);  s_cal_catch = NULL; }
+    if (s_diag_timer) { lv_timer_delete(s_diag_timer); s_diag_timer = NULL; }
+    s_diag_lbl = NULL;
     s_cal_readout = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
@@ -195,7 +201,7 @@ static void clear_content(void)
 static void nav_home_cb(lv_event_t *e)     { (void)e; show_home(); }
 static void nav_clock_cb(lv_event_t *e)    { (void)e; show_clock(); }
 static void nav_settings_cb(lv_event_t *e) { (void)e; show_settings(); }
-static void nav_touchcal_cb(lv_event_t *e) { (void)e; show_touchcal(); }
+static void nav_touchcal_cb(lv_event_t *e) { (void)e; show_touchdiag(); }
 
 /* A reusable "tile" button for the home grid */
 static void home_tile(lv_obj_t *grid, const char *label, const char *sym,
@@ -604,6 +610,95 @@ static void show_touchcal(void)
     lv_obj_align(s_cal_prompt, LV_ALIGN_CENTER, 0, 0);
 
     cal_place_crosshair();
+}
+
+/* ----------------------------------------------------------------------------
+ * Touch diagnostic: show raw controller coords, the range seen while dragging,
+ * and where LVGL maps them. This is how we see what the panel actually reports.
+ * -------------------------------------------------------------------------- */
+static void cal_cal_cb(lv_event_t *e) { (void)e; show_touchcal(); }
+
+static void diag_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_touch || !s_diag_lbl) return;
+    uint16_t xs[1]={0}, ys[1]={0}, st[1]={0}; uint8_t cnt=0;
+    esp_lcd_touch_read_data(s_touch);
+    bool down = esp_lcd_touch_get_coordinates(s_touch, xs, ys, st, &cnt, 1) && cnt>0;
+
+    lv_point_t p = {0,0};
+    lv_indev_t *iv = bsp_display_get_input_dev();
+    if (iv) lv_indev_get_point(iv, &p);
+
+    if (down) {
+        if ((int)xs[0] < s_rxmin) s_rxmin = xs[0];
+        if ((int)xs[0] > s_rxmax) s_rxmax = xs[0];
+        if ((int)ys[0] < s_rymin) s_rymin = ys[0];
+        if ((int)ys[0] > s_rymax) s_rymax = ys[0];
+        if (s_cal_dot) {
+            lv_obj_set_pos(s_cal_dot, p.x - 14, p.y - 14);
+            lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    char b[240];
+    snprintf(b, sizeof(b),
+        "RAW   x %4d   y %4d   (%s)\n"
+        "range x %d..%d   y %d..%d\n"
+        "MAP   x %4d   y %4d\n"
+        "screen %d x %d    panel max %d / %d",
+        xs[0], ys[0], down ? "down" : "up",
+        (s_rxmin>s_rxmax?0:s_rxmin), (s_rxmax<s_rxmin?0:s_rxmax),
+        (s_rymin>s_rymax?0:s_rymin), (s_rymax<s_rymin?0:s_rymax),
+        (int)p.x, (int)p.y,
+        (int)lv_display_get_horizontal_resolution(lv_display_get_default()),
+        (int)lv_display_get_vertical_resolution(lv_display_get_default()),
+        CAL_PANEL_W, CAL_PANEL_H);
+    lv_label_set_text(s_diag_lbl, b);
+}
+
+static void show_touchdiag(void)
+{
+    clear_content();
+
+    /* Identity orientation so RAW shows the panel's native report. */
+    s_tc_swap=false; s_tc_mx=false; s_tc_my=false; touch_apply();
+    s_rxmin=99999; s_rxmax=-99999; s_rymin=99999; s_rymax=-99999;
+
+    s_diag_lbl = lv_label_create(s_content);
+    lv_obj_set_style_text_color(s_diag_lbl, lv_color_hex(theme()->text), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_diag_lbl, &lv_font_montserrat_28, LV_PART_MAIN);
+    lv_obj_align(s_diag_lbl, LV_ALIGN_TOP_MID, 0, 8);
+    lv_label_set_text(s_diag_lbl, "Drag a finger over the whole screen...");
+
+    /* Buttons along the bottom (the live half), so they stay reachable. */
+    lv_obj_t *home = lv_button_create(s_content);
+    lv_obj_set_style_bg_color(home, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_border_width(home, 0, LV_PART_MAIN);
+    lv_obj_align(home, LV_ALIGN_BOTTOM_MID, -90, -8);
+    lv_obj_add_event_cb(home, cal_done_cb, LV_EVENT_CLICKED, NULL);
+    text(home, "Home", 0x06231B, NULL);
+
+    lv_obj_t *cal = lv_button_create(s_content);
+    lv_obj_set_style_bg_color(cal, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_border_width(cal, 0, LV_PART_MAIN);
+    lv_obj_align(cal, LV_ALIGN_BOTTOM_MID, 90, -8);
+    lv_obj_add_event_cb(cal, cal_cal_cb, LV_EVENT_CLICKED, NULL);
+    text(cal, "4-pt cal", theme()->text, NULL);
+
+    s_cal_dot = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_cal_dot);
+    lv_obj_set_size(s_cal_dot, 28, 28);
+    lv_obj_set_style_radius(s_cal_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_cal_dot, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_cal_dot, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_cal_dot, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_cal_dot, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_diag_timer = lv_timer_create(diag_timer_cb, 40, NULL);
 }
 
 /* ----------------------------------------------------------------------------
