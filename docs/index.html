@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Anastasia — Tab5 web flasher</title>
+  <script type="module" src="https://unpkg.com/tasmota-esp-web-tools@13.0.0/dist/install-button.js?module"></script>
   <style>
     :root { --bg:#0b0f14; --panel:#151c24; --edge:#232c36; --ink:#e7ecf0; --muted:#8e9aa6; --accent:#3b82f6; }
     *{box-sizing:border-box}
@@ -13,10 +14,10 @@
     h1{font-size:26px;margin:0 0 4px}
     .sub{color:var(--muted);margin:0 0 28px}
     .card{background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:22px 24px;margin:16px 0}
-    a.btn{display:inline-block;background:var(--accent);color:#06121f;font-weight:600;text-decoration:none;
-      padding:12px 20px;border-radius:10px}
-    ol{color:var(--muted);padding-left:20px}
-    ol li{margin:6px 0}
+    esp-web-install-button{--esp-tools-button-color:#06121f;--esp-tools-button-text-color:#06121f}
+    button[slot=activate]{background:var(--accent);color:#06121f;font-weight:600;border:0;
+      padding:12px 20px;border-radius:10px;font-size:15px;cursor:pointer}
+    ol{color:var(--muted);padding-left:20px} ol li{margin:6px 0}
     code{background:#0b0f14;border:1px solid var(--edge);border-radius:5px;padding:1px 6px;font-size:13px}
     footer{color:var(--muted);font-size:12px;margin-top:28px;text-align:center}
   </style>
@@ -28,13 +29,15 @@
 
     <div class="card">
       <p style="margin:0 0 16px">Plug the Tab5 in over USB-C, then:</p>
-      <a class="btn" href="https://espressif.github.io/esp-launchpad/?flashConfigURL=https://thekurtrussell.github.io/anastasia/config.toml">Flash Anastasia</a>
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate">Flash Anastasia</button>
+      </esp-web-install-button>
     </div>
 
     <div class="card">
       <ol>
         <li>Use <b>Chrome</b> or <b>Edge</b> on a desktop — Web Serial isn't supported on Safari, Firefox, or phones.</li>
-        <li>Connect the Tab5 over USB-C and click <b>Flash Anastasia</b>, then pick its serial port.</li>
+        <li>Connect the Tab5 over USB-C, click <b>Flash Anastasia</b>, choose <b>Install</b>, and pick its serial port.</li>
         <li>If the port doesn't appear or flashing stalls, hold the Tab5's <code>BOOT</code> button while connecting, then retry.</li>
         <li>Updates are dual-slot and self-recovering — a bad flash lands in the spare slot and the device rolls back, so it won't brick.</li>
       </ol>

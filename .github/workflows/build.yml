@@ -38,15 +38,15 @@ jobs:
           # Merge the flashable image (single file, written at 0x0)
           ( cd build && python -m esptool --chip esp32p4 merge_bin -o ../site/anastasia.bin @flash_args )
 
-          # esp-launchpad config (Espressif's P4-capable browser flasher)
-          cat > site/config.toml <<'EOF'
-          esp_toml_version = 1.0
-          firmware_images_url = "https://thekurtrussell.github.io/anastasia/"
-          supported_apps = ["Anastasia"]
-
-          [Anastasia]
-          chipsets = ["ESP32-P4"]
-          image.esp32p4 = "anastasia.bin"
+          # ESP Web Tools manifest (P4-capable fork). Single merged image at 0x0.
+          cat > site/manifest.json <<'EOF'
+          {
+            "name": "Anastasia",
+            "new_install_prompt_erase": true,
+            "builds": [
+              { "chipFamily": "ESP32-P4", "parts": [ { "path": "anastasia.bin", "offset": 0 } ] }
+            ]
+          }
           EOF
 
           ls -l site
