@@ -72,7 +72,10 @@ static void cal_pressing_cb(lv_event_t *e);
 static esp_lcd_touch_handle_t s_touch = NULL;
 static bool s_tc_swap = false, s_tc_mx = false, s_tc_my = false;
 static lv_obj_t *s_cal_dot = NULL;      /* live touch indicator (on s_root)   */
-static lv_obj_t *s_cal_readout = NULL;  /* live x/y + save confirmation label  */
+static lv_obj_t *s_cal_readout = NULL;  /* live x/y + result label             */
+static lv_obj_t *s_cal_cross = NULL;    /* tap-target marker (on s_root)       */
+static lv_obj_t *s_cal_prompt = NULL;   /* "tap marker N of 4" (on s_root)     */
+static lv_obj_t *s_cal_catch = NULL;    /* full-screen press catcher (on s_root)*/
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
 
@@ -178,10 +181,13 @@ static void clear_content(void)
 {
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
-    /* Tear down the calibration live-dot overlay (it lives on s_root, not
-     * s_content) and its pressing handler so it doesn't leak to other screens. */
+    /* Tear down calibration overlays (they live on s_root, not s_content) and
+     * the pressing handler so nothing leaks to other screens. */
     if (s_content) lv_obj_remove_event_cb(s_content, cal_pressing_cb);
-    if (s_cal_dot) { lv_obj_delete(s_cal_dot); s_cal_dot = NULL; }
+    if (s_cal_dot)    { lv_obj_delete(s_cal_dot);    s_cal_dot = NULL; }
+    if (s_cal_cross)  { lv_obj_delete(s_cal_cross);  s_cal_cross = NULL; }
+    if (s_cal_prompt) { lv_obj_delete(s_cal_prompt); s_cal_prompt = NULL; }
+    if (s_cal_catch)  { lv_obj_delete(s_cal_catch);  s_cal_catch = NULL; }
     s_cal_readout = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
@@ -390,79 +396,130 @@ static void show_settings(void)
 /* ----------------------------------------------------------------------------
  * Touch calibration screen
  * -------------------------------------------------------------------------- */
+/* Panel-native touch extents (raw coords before any swap/mirror). */
+#define CAL_PANEL_W  BSP_LCD_H_RES   /* 720  */
+#define CAL_PANEL_H  BSP_LCD_V_RES   /* 1280 */
+#define CAL_N 4                      /* number of calibration targets */
+#define CAL_INSET 60
+
+static int   s_cal_step = 0;
+static float s_cal_raw[CAL_N][2];    /* raw panel coords read at each target  */
+static float s_cal_rep[CAL_N][2];    /* LVGL-reported point (= L(raw)) each    */
+static int   s_cal_tgt[CAL_N][2];    /* on-screen target positions (display)  */
+static double s_cal_resid = 0;
+
+static void show_touchcal(void);     /* fwd: Redo restarts calibration        */
+static void show_home(void);
+
+/* Least-squares fit of  out = a*x + b*y + c  over n points (n>=3). */
+static void cal_fit_axis(const float *x, const float *y, const float *out, int n,
+                         float *a, float *b, float *c)
+{
+    double Sxx=0,Sxy=0,Sx=0,Syy=0,Sy=0,S1=0,Sxo=0,Syo=0,So=0;
+    for (int i=0;i<n;i++){
+        double X=x[i],Y=y[i],O=out[i];
+        Sxx+=X*X; Sxy+=X*Y; Sx+=X; Syy+=Y*Y; Sy+=Y; S1+=1; Sxo+=X*O; Syo+=Y*O; So+=O;
+    }
+    double M[3][4]={{Sxx,Sxy,Sx,Sxo},{Sxy,Syy,Sy,Syo},{Sx,Sy,S1,So}};
+    for (int col=0;col<3;col++){
+        int piv=col;
+        for (int r=col+1;r<3;r++) if (fabs(M[r][col])>fabs(M[piv][col])) piv=r;
+        for (int k=0;k<4;k++){ double t=M[col][k]; M[col][k]=M[piv][k]; M[piv][k]=t; }
+        double d = M[col][col]; if (fabs(d)<1e-9) d = (d<0?-1e-9:1e-9);
+        for (int k=0;k<4;k++) M[col][k]/=d;
+        for (int r=0;r<3;r++){ if (r==col) continue; double f=M[r][col];
+            for (int k=0;k<4;k++) M[r][k]-=f*M[col][k]; }
+    }
+    *a=(float)M[0][3]; *b=(float)M[1][3]; *c=(float)M[2][3];
+}
+
+/* From the captured (raw -> reported) pairs, fit LVGL's rotation transform L,
+ * then pick the mirror_x/mirror_y that makes L(mirror(raw)) land on the targets.
+ * swap_xy stays off: LVGL already does the 90-degree axis swap, so the residual
+ * is only a per-axis flip (the clockwise/counter-clockwise direction mismatch). */
+static void cal_compute(void)
+{
+    float rx[CAL_N],ry[CAL_N],Rx[CAL_N],Ry[CAL_N];
+    for (int i=0;i<CAL_N;i++){ rx[i]=s_cal_raw[i][0]; ry[i]=s_cal_raw[i][1];
+                              Rx[i]=s_cal_rep[i][0]; Ry[i]=s_cal_rep[i][1]; }
+    float ax,bx,cx, ay,by,cy;
+    cal_fit_axis(rx,ry,Rx,CAL_N,&ax,&bx,&cx);   /* L: raw -> reported_x */
+    cal_fit_axis(rx,ry,Ry,CAL_N,&ay,&by,&cy);   /* L: raw -> reported_y */
+
+    int bestc=0; double best=1e30;
+    for (int c=0;c<4;c++){
+        bool mx=c&1, my=c&2; double err=0;
+        for (int i=0;i<CAL_N;i++){
+            float mrx = mx ? (CAL_PANEL_W - rx[i]) : rx[i];
+            float mry = my ? (CAL_PANEL_H - ry[i]) : ry[i];
+            float pX = ax*mrx + bx*mry + cx;
+            float pY = ay*mrx + by*mry + cy;
+            double dx=pX-s_cal_tgt[i][0], dy=pY-s_cal_tgt[i][1];
+            err += dx*dx + dy*dy;
+        }
+        if (err<best){ best=err; bestc=c; }
+    }
+    s_cal_resid = sqrt(best / CAL_N);   /* RMS pixel error of the winning combo */
+    s_tc_swap=false; s_tc_mx=(bestc&1); s_tc_my=(bestc&2);
+    touch_apply();
+    cal_save();
+}
+
+/* Verify screen: live dot follows the finger so the fix can be confirmed. */
 static void cal_pressing_cb(lv_event_t *e)
 {
     (void)e;
     if (!s_cal_dot) return;
     lv_indev_t *indev = lv_indev_active();
     if (!indev) return;
-    lv_point_t p;
-    lv_indev_get_point(indev, &p);
-    /* s_cal_dot is a child of s_root (full screen at 0,0), so display coords
-     * map directly. Center the 24px dot on the touch point. */
-    lv_obj_set_pos(s_cal_dot, p.x - 12, p.y - 12);
+    lv_point_t p; lv_indev_get_point(indev, &p);
+    lv_obj_set_pos(s_cal_dot, p.x - 14, p.y - 14);
     lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
-    if (s_cal_readout) {
-        char b[32];
-        snprintf(b, sizeof(b), "x %d   y %d", (int)p.x, (int)p.y);
-        lv_label_set_text(s_cal_readout, b);
-    }
 }
 
-static void cal_swap_cb(lv_event_t *e) { s_tc_swap = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); touch_apply(); }
-static void cal_mx_cb(lv_event_t *e)   { s_tc_mx   = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); touch_apply(); }
-static void cal_my_cb(lv_event_t *e)   { s_tc_my   = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); touch_apply(); }
+static void cal_redo_cb(lv_event_t *e)  { (void)e; show_touchcal(); }
+static void cal_done_cb(lv_event_t *e)  { (void)e; show_home(); }
 
-static void cal_save_cb(lv_event_t *e)
-{
-    (void)e;
-    cal_save();
-    if (s_cal_readout) lv_label_set_text(s_cal_readout, "Saved");
-}
-
-static lv_obj_t *cal_toggle_row(lv_obj_t *list, const char *label, bool on, lv_event_cb_t cb)
-{
-    lv_obj_t *row = settings_row(list, label);
-    lv_obj_t *sw = lv_switch_create(row);
-    if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(sw, lv_color_hex(theme()->accent), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, NULL);
-    return sw;
-}
-
-static void show_touchcal(void)
+static void show_verify(void)
 {
     clear_content();
     back_button(s_content);
 
     lv_obj_t *list = lv_obj_create(s_content);
     lv_obj_remove_style_all(list);
-    lv_obj_set_size(list, 560, LV_SIZE_CONTENT);
+    lv_obj_set_size(list, 620, LV_SIZE_CONTENT);
     lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 56);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_gap(list, 14, LV_PART_MAIN);
+    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(list, 16, LV_PART_MAIN);
     lv_obj_clear_flag(list, LV_OBJ_FLAG_SCROLLABLE);
 
-    text(list, "Drag a finger across the screen. Toggle the switches\n"
-               "until the dot sits under your fingertip, then Save.",
-         theme()->muted, NULL);
+    char msg[96];
+    if (s_cal_resid < 40.0) {
+        snprintf(msg, sizeof(msg), "Calibrated  (flipX %s, flipY %s)",
+                 s_tc_mx?"on":"off", s_tc_my?"on":"off");
+    } else {
+        snprintf(msg, sizeof(msg), "Rough fit (%d px) - Redo, aim carefully", (int)s_cal_resid);
+    }
+    s_cal_readout = text(list, msg, theme()->text, NULL);
+    text(list, "Touch around to check the dot tracks your finger.", theme()->muted, NULL);
 
-    cal_toggle_row(list, "Swap X / Y", s_tc_swap, cal_swap_cb);
-    cal_toggle_row(list, "Flip X",     s_tc_mx,   cal_mx_cb);
-    cal_toggle_row(list, "Flip Y",     s_tc_my,   cal_my_cb);
+    lv_obj_t *redo = lv_button_create(list);
+    lv_obj_set_style_bg_color(redo, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_border_width(redo, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(redo, cal_redo_cb, LV_EVENT_CLICKED, NULL);
+    text(redo, "Recalibrate", theme()->text, NULL);
 
-    lv_obj_t *save = lv_button_create(list);
-    lv_obj_set_style_bg_color(save, lv_color_hex(theme()->accent), LV_PART_MAIN);
-    lv_obj_set_style_border_width(save, 0, LV_PART_MAIN);
-    lv_obj_add_event_cb(save, cal_save_cb, LV_EVENT_CLICKED, NULL);
-    text(save, "Save", 0x06231B, NULL);
+    lv_obj_t *done = lv_button_create(list);
+    lv_obj_set_style_bg_color(done, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_border_width(done, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(done, cal_done_cb, LV_EVENT_CLICKED, NULL);
+    text(done, "Done", 0x06231B, NULL);
 
-    s_cal_readout = text(list, "x --   y --", theme()->muted, NULL);
-
-    /* Live touch dot, on top of everything (child of the full-screen root). */
+    /* Live dot overlay. */
     s_cal_dot = lv_obj_create(s_root);
     lv_obj_remove_style_all(s_cal_dot);
-    lv_obj_set_size(s_cal_dot, 24, 24);
+    lv_obj_set_size(s_cal_dot, 28, 28);
     lv_obj_set_style_radius(s_cal_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_cal_dot, lv_color_hex(theme()->accent), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_cal_dot, LV_OPA_COVER, LV_PART_MAIN);
@@ -471,9 +528,82 @@ static void show_touchcal(void)
     lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_SCROLLABLE);
-    /* base object is non-clickable by default, so touches pass through to content */
-
     lv_obj_add_event_cb(s_content, cal_pressing_cb, LV_EVENT_PRESSING, NULL);
+}
+
+static void cal_place_crosshair(void)
+{
+    int tx = s_cal_tgt[s_cal_step][0], ty = s_cal_tgt[s_cal_step][1];
+    lv_obj_set_pos(s_cal_cross, tx - 25, ty - 25);
+    if (s_cal_prompt) {
+        char b[32]; snprintf(b, sizeof(b), "Tap the circle   (%d / %d)", s_cal_step+1, CAL_N);
+        lv_label_set_text(s_cal_prompt, b);
+    }
+}
+
+/* A press anywhere records the raw coords for the current target, pairs them
+ * with its known screen position, then advances. Reads raw straight from the
+ * controller so a wrong current mapping cannot affect calibration. */
+static void cal_capture_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!s_touch || s_cal_step >= CAL_N) return;
+    uint16_t xs[1]={0}, ys[1]={0}, str[1]={0}; uint8_t cnt=0;
+    esp_lcd_touch_read_data(s_touch);
+    if (!esp_lcd_touch_get_coordinates(s_touch, xs, ys, str, &cnt, 1) || cnt==0) return;
+
+    lv_indev_t *indev = lv_indev_active();
+    lv_point_t p = {0,0};
+    if (indev) lv_indev_get_point(indev, &p);
+
+    int i = s_cal_step;
+    s_cal_raw[i][0]=xs[0]; s_cal_raw[i][1]=ys[0];
+    s_cal_rep[i][0]=p.x;   s_cal_rep[i][1]=p.y;
+    s_cal_step++;
+
+    if (s_cal_step >= CAL_N) { cal_compute(); show_verify(); }
+    else cal_place_crosshair();
+}
+
+static void show_touchcal(void)
+{
+    clear_content();
+
+    /* Capture with identity orientation so raw + reported readings are clean. */
+    s_tc_swap=false; s_tc_mx=false; s_tc_my=false; touch_apply();
+    s_cal_step = 0;
+
+    int W = lv_display_get_horizontal_resolution(lv_display_get_default());
+    int H = lv_display_get_vertical_resolution(lv_display_get_default());
+    s_cal_tgt[0][0]=CAL_INSET;   s_cal_tgt[0][1]=CAL_INSET;
+    s_cal_tgt[1][0]=W-CAL_INSET; s_cal_tgt[1][1]=CAL_INSET;
+    s_cal_tgt[2][0]=W-CAL_INSET; s_cal_tgt[2][1]=H-CAL_INSET;
+    s_cal_tgt[3][0]=CAL_INSET;   s_cal_tgt[3][1]=H-CAL_INSET;
+
+    /* Full-screen press catcher (so a tap anywhere is recorded). */
+    s_cal_catch = lv_button_create(s_root);
+    lv_obj_remove_style_all(s_cal_catch);
+    lv_obj_set_size(s_cal_catch, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_pos(s_cal_catch, 0, 0);
+    lv_obj_set_style_bg_color(s_cal_catch, lv_color_hex(theme()->bg), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_cal_catch, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_add_event_cb(s_cal_catch, cal_capture_cb, LV_EVENT_PRESSED, NULL);
+
+    /* Target ring (drawn above the catcher; non-clickable so presses fall through). */
+    s_cal_cross = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_cal_cross);
+    lv_obj_set_size(s_cal_cross, 50, 50);
+    lv_obj_set_style_radius(s_cal_cross, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_cal_cross, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_cal_cross, 4, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_cal_cross, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_add_flag(s_cal_cross, LV_OBJ_FLAG_IGNORE_LAYOUT);
+
+    s_cal_prompt = lv_label_create(s_root);
+    lv_obj_set_style_text_color(s_cal_prompt, lv_color_hex(theme()->text), LV_PART_MAIN);
+    lv_obj_align(s_cal_prompt, LV_ALIGN_CENTER, 0, 0);
+
+    cal_place_crosshair();
 }
 
 /* ----------------------------------------------------------------------------
