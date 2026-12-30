@@ -536,7 +536,7 @@ static void cal_place_crosshair(void)
     int tx = s_cal_tgt[s_cal_step][0], ty = s_cal_tgt[s_cal_step][1];
     lv_obj_set_pos(s_cal_cross, tx - 25, ty - 25);
     if (s_cal_prompt) {
-        char b[32]; snprintf(b, sizeof(b), "Tap the circle   (%d / %d)", s_cal_step+1, CAL_N);
+        char b[64]; snprintf(b, sizeof(b), "Tap the circle   (%d / %d)", s_cal_step+1, CAL_N);
         lv_label_set_text(s_cal_prompt, b);
     }
 }
