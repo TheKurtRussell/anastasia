@@ -167,6 +167,8 @@ static void show_home(void)
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_gap(grid, 22, LV_PART_MAIN);
+    /* Non-scrollable so a quick tap isn't swallowed as a scroll gesture. */
+    lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
 
     home_tile(grid, "Clock",    LV_SYMBOL_BELL,     true,  nav_clock_cb);
     home_tile(grid, "Settings", LV_SYMBOL_SETTINGS, false, nav_settings_cb);
@@ -298,6 +300,7 @@ static void show_settings(void)
     lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 56);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_gap(list, 14, LV_PART_MAIN);
+    lv_obj_clear_flag(list, LV_OBJ_FLAG_SCROLLABLE);
 
     /* Theme */
     lv_obj_t *r1 = settings_row(list, "Theme");
