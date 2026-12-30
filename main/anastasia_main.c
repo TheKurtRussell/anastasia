@@ -65,6 +65,7 @@ static void show_clock(void);
 static void show_settings(void);
 static void show_touchcal(void);
 static void show_touchdiag(void);
+static void show_touchcapture(void);
 static void cal_pressing_cb(lv_event_t *e);
 
 /* Touch calibration (orientation). Raw panel coords are accurate; what can be
@@ -80,6 +81,9 @@ static lv_obj_t *s_cal_catch = NULL;    /* full-screen press catcher (on s_root)
 static lv_timer_t *s_diag_timer = NULL; /* diagnostic poll timer               */
 static lv_obj_t *s_diag_lbl = NULL;     /* diagnostic raw/range/map readout     */
 static int s_rxmin, s_rxmax, s_rymin, s_rymax;  /* raw range seen while dragging */
+static lv_timer_t *s_cap_timer = NULL;  /* guided capture timer                 */
+static lv_obj_t *s_cap_prompt = NULL;   /* capture step prompt                  */
+static lv_obj_t *s_cap_sub = NULL;      /* capture countdown / instructions     */
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
 
@@ -193,7 +197,10 @@ static void clear_content(void)
     if (s_cal_prompt) { lv_obj_delete(s_cal_prompt); s_cal_prompt = NULL; }
     if (s_cal_catch)  { lv_obj_delete(s_cal_catch);  s_cal_catch = NULL; }
     if (s_diag_timer) { lv_timer_delete(s_diag_timer); s_diag_timer = NULL; }
+    if (s_cap_timer)  { lv_timer_delete(s_cap_timer);  s_cap_timer = NULL; }
     s_diag_lbl = NULL;
+    s_cap_prompt = NULL;
+    s_cap_sub = NULL;
     s_cal_readout = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
@@ -201,7 +208,7 @@ static void clear_content(void)
 static void nav_home_cb(lv_event_t *e)     { (void)e; show_home(); }
 static void nav_clock_cb(lv_event_t *e)    { (void)e; show_clock(); }
 static void nav_settings_cb(lv_event_t *e) { (void)e; show_settings(); }
-static void nav_touchcal_cb(lv_event_t *e) { (void)e; show_touchdiag(); }
+static void nav_touchcal_cb(lv_event_t *e) { (void)e; show_touchcapture(); }
 
 /* A reusable "tile" button for the home grid */
 static void home_tile(lv_obj_t *grid, const char *label, const char *sym,
@@ -699,6 +706,109 @@ static void show_touchdiag(void)
     lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_SCROLLABLE);
 
     s_diag_timer = lv_timer_create(diag_timer_cb, 40, NULL);
+}
+
+/* ----------------------------------------------------------------------------
+ * Guided capture: walks through holding each corner/center, printing the raw
+ * controller coordinates to the USB serial console for upload. Robust to dead
+ * zones: an unreachable point simply logs no samples in its window.
+ * -------------------------------------------------------------------------- */
+#define CAP_STEPS 5
+#define CAP_STEP_TICKS 50   /* 5 s per point at 100 ms/tick */
+static const char *CAP_LBL[CAP_STEPS]  = { "TL", "TR", "BR", "BL", "CENTER" };
+static const char *CAP_NAME[CAP_STEPS] = { "TOP-LEFT", "TOP-RIGHT", "BOTTOM-RIGHT", "BOTTOM-LEFT", "CENTER" };
+static int s_cap_step = 0, s_cap_tick = 0;
+
+static void capture_timer_cb(lv_timer_t *t)
+{
+    if (!s_touch || !s_cap_prompt) return;
+    uint16_t xs[1]={0}, ys[1]={0}, ss[1]={0}; uint8_t cnt=0;
+    esp_lcd_touch_read_data(s_touch);
+    bool down = esp_lcd_touch_get_coordinates(s_touch, xs, ys, ss, &cnt, 1) && cnt>0;
+    lv_point_t p = {0,0};
+    lv_indev_t *iv = bsp_display_get_input_dev();
+    if (iv) lv_indev_get_point(iv, &p);
+
+    if (s_cap_step < CAP_STEPS && down) {
+        printf("%s %u %u %d %d\n", CAP_LBL[s_cap_step], xs[0], ys[0], (int)p.x, (int)p.y);
+        if (s_cal_dot) {
+            lv_obj_set_pos(s_cal_dot, p.x - 14, p.y - 14);
+            lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    s_cap_tick++;
+    if (s_cap_step < CAP_STEPS) {
+        int left = (CAP_STEP_TICKS - s_cap_tick) / 10 + 1;
+        char b[80]; snprintf(b, sizeof(b), "Touch & HOLD:  %s", CAP_NAME[s_cap_step]);
+        lv_label_set_text(s_cap_prompt, b);
+        char s[16]; snprintf(s, sizeof(s), "%d", left < 1 ? 1 : left);
+        lv_label_set_text(s_cap_sub, s);
+        if (s_cap_tick >= CAP_STEP_TICKS) {
+            s_cap_step++; s_cap_tick = 0;
+            if (s_cap_step >= CAP_STEPS) {
+                printf("DONE\n");
+                lv_label_set_text(s_cap_prompt, "Capture complete");
+                lv_label_set_text(s_cap_sub, "Stop the serial console, save the text, and upload it.");
+            }
+        }
+    }
+}
+
+static void cap_live_cb(lv_event_t *e) { (void)e; show_touchdiag(); }
+
+static void show_touchcapture(void)
+{
+    clear_content();
+    s_tc_swap=false; s_tc_mx=false; s_tc_my=false; touch_apply();
+    s_cap_step = 0; s_cap_tick = 0;
+
+    printf("\n=== ANASTASIA TOUCH CAPTURE ===\n");
+    printf("screen %dx%d  panel_max %d/%d\n",
+           (int)lv_display_get_horizontal_resolution(lv_display_get_default()),
+           (int)lv_display_get_vertical_resolution(lv_display_get_default()),
+           CAL_PANEL_W, CAL_PANEL_H);
+    printf("fmt: LABEL rawx rawy mapx mapy\n");
+
+    s_cap_prompt = lv_label_create(s_content);
+    lv_obj_set_style_text_color(s_cap_prompt, lv_color_hex(theme()->text), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_cap_prompt, &lv_font_montserrat_28, LV_PART_MAIN);
+    lv_obj_align(s_cap_prompt, LV_ALIGN_TOP_MID, 0, 20);
+    lv_label_set_text(s_cap_prompt, "Get ready...");
+
+    s_cap_sub = lv_label_create(s_content);
+    lv_obj_set_style_text_color(s_cap_sub, lv_color_hex(theme()->muted), LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_cap_sub, &lv_font_montserrat_48, LV_PART_MAIN);
+    lv_obj_align(s_cap_sub, LV_ALIGN_CENTER, 0, 0);
+    lv_label_set_text(s_cap_sub, "");
+
+    lv_obj_t *home = lv_button_create(s_content);
+    lv_obj_set_style_bg_color(home, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_border_width(home, 0, LV_PART_MAIN);
+    lv_obj_align(home, LV_ALIGN_BOTTOM_MID, -90, -8);
+    lv_obj_add_event_cb(home, cal_done_cb, LV_EVENT_CLICKED, NULL);
+    text(home, "Home", 0x06231B, NULL);
+
+    lv_obj_t *live = lv_button_create(s_content);
+    lv_obj_set_style_bg_color(live, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_border_width(live, 0, LV_PART_MAIN);
+    lv_obj_align(live, LV_ALIGN_BOTTOM_MID, 90, -8);
+    lv_obj_add_event_cb(live, cap_live_cb, LV_EVENT_CLICKED, NULL);
+    text(live, "Live view", theme()->text, NULL);
+
+    s_cal_dot = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_cal_dot);
+    lv_obj_set_size(s_cal_dot, 28, 28);
+    lv_obj_set_style_radius(s_cal_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_cal_dot, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_cal_dot, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_cal_dot, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_cal_dot, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_cap_timer = lv_timer_create(capture_timer_cb, 100, NULL);
 }
 
 /* ----------------------------------------------------------------------------
