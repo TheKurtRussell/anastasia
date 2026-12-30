@@ -1,0 +1,67 @@
+name: Build & publish web flasher
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build firmware (ESP-IDF, target esp32p4)
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: release-v5.4
+          target: esp32p4
+          path: '.'
+
+      - name: Assemble web-flasher site
+        run: |
+          set -e
+          python -m pip install --quiet esptool
+          mkdir -p site
+          cp docs/index.html site/index.html
+          touch site/.nojekyll
+
+          # Merge the flashable image (single file, written at 0x0)
+          ( cd build && python -m esptool --chip esp32p4 merge_bin -o ../site/anastasia.bin @flash_args )
+
+          # esp-launchpad config (Espressif's P4-capable browser flasher)
+          cat > site/config.toml <<'EOF'
+          esp_toml_version = 1.0
+          firmware_images_url = "https://thekurtrussell.github.io/anastasia/"
+          supported_apps = ["Anastasia"]
+
+          [Anastasia]
+          chipsets = ["ESP32-P4"]
+          image.esp32p4 = "anastasia.bin"
+          EOF
+
+          ls -l site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

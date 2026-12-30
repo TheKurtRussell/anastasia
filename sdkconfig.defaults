@@ -1,0 +1,26 @@
+# ---- Target ----
+CONFIG_IDF_TARGET="esp32p4"
+
+# ---- Tab5 ships pre-v3.0 P4 silicon ----
+# Without these the IDF 5.5 bootloader targets rev >=3.0 and illegal-instruction
+# loops on the Tab5. (Confirmed from prior Tab5 bring-up.)
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_100=y
+
+# ---- Flash: 16 MB ----
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
+# ---- PSRAM (32 MB, 16-line HEX @ 200 MHz on the Tab5) ----
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
+
+# ---- Dual-slot OTA + rollback ----
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# ---- Misc ----
+CONFIG_FREERTOS_HZ=1000
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
