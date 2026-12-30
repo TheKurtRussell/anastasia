@@ -16,7 +16,9 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "nvs_flash.h"
+#include "nvs.h"
 #include "bsp/esp-bsp.h"
+#include "esp_lcd_touch.h"
 #include "lvgl.h"
 
 static const char *TAG = "anastasia";
@@ -61,8 +63,61 @@ static lv_point_precise_t s_pts_h[2], s_pts_m[2], s_pts_s[2];
 static void show_home(void);
 static void show_clock(void);
 static void show_settings(void);
+static void show_touchcal(void);
+static void cal_pressing_cb(lv_event_t *e);
+
+/* Touch calibration (orientation). Raw panel coords are accurate; what can be
+ * wrong is how they map onto the rotated display, i.e. swap_xy / mirror_x /
+ * mirror_y on the touch controller. Found interactively, persisted to NVS. */
+static esp_lcd_touch_handle_t s_touch = NULL;
+static bool s_tc_swap = false, s_tc_mx = false, s_tc_my = false;
+static lv_obj_t *s_cal_dot = NULL;      /* live touch indicator (on s_root)   */
+static lv_obj_t *s_cal_readout = NULL;  /* live x/y + save confirmation label  */
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
+
+/* Pull the esp_lcd_touch handle out of the BSP's LVGL input device so we can
+ * adjust its orientation at runtime. The handle is the first member of the
+ * port's touch context (esp_lvgl_port >= 2.9). */
+static void touch_handle_init(void)
+{
+    lv_indev_t *indev = bsp_display_get_input_dev();
+    if (indev) {
+        void *dd = lv_indev_get_driver_data(indev);
+        if (dd) s_touch = *(esp_lcd_touch_handle_t *)dd;
+    }
+}
+
+static void touch_apply(void)
+{
+    if (!s_touch) return;
+    esp_lcd_touch_set_swap_xy(s_touch, s_tc_swap);
+    esp_lcd_touch_set_mirror_x(s_touch, s_tc_mx);
+    esp_lcd_touch_set_mirror_y(s_touch, s_tc_my);
+}
+
+static void cal_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("anastasia", NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 0;
+        if (nvs_get_u8(h, "touchcal", &v) == ESP_OK) {
+            s_tc_swap = v & 1; s_tc_mx = v & 2; s_tc_my = v & 4;
+        }
+        nvs_close(h);
+    }
+}
+
+static void cal_save(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("anastasia", NVS_READWRITE, &h) == ESP_OK) {
+        uint8_t v = (s_tc_swap ? 1 : 0) | (s_tc_mx ? 2 : 0) | (s_tc_my ? 4 : 0);
+        nvs_set_u8(h, "touchcal", v);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
 
 static void now_hms(int *h, int *m, int *s)
 {
@@ -123,12 +178,18 @@ static void clear_content(void)
 {
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
+    /* Tear down the calibration live-dot overlay (it lives on s_root, not
+     * s_content) and its pressing handler so it doesn't leak to other screens. */
+    if (s_content) lv_obj_remove_event_cb(s_content, cal_pressing_cb);
+    if (s_cal_dot) { lv_obj_delete(s_cal_dot); s_cal_dot = NULL; }
+    s_cal_readout = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
 
 static void nav_home_cb(lv_event_t *e)     { (void)e; show_home(); }
 static void nav_clock_cb(lv_event_t *e)    { (void)e; show_clock(); }
 static void nav_settings_cb(lv_event_t *e) { (void)e; show_settings(); }
+static void nav_touchcal_cb(lv_event_t *e) { (void)e; show_touchcal(); }
 
 /* A reusable "tile" button for the home grid */
 static void home_tile(lv_obj_t *grid, const char *label, const char *sym,
@@ -172,6 +233,7 @@ static void show_home(void)
 
     home_tile(grid, "Clock",    LV_SYMBOL_BELL,     true,  nav_clock_cb);
     home_tile(grid, "Settings", LV_SYMBOL_SETTINGS, false, nav_settings_cb);
+    home_tile(grid, "Touch",    LV_SYMBOL_EDIT,     false, nav_touchcal_cb);
 }
 
 /* ----------------------------------------------------------------------------
@@ -326,6 +388,95 @@ static void show_settings(void)
 }
 
 /* ----------------------------------------------------------------------------
+ * Touch calibration screen
+ * -------------------------------------------------------------------------- */
+static void cal_pressing_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!s_cal_dot) return;
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    /* s_cal_dot is a child of s_root (full screen at 0,0), so display coords
+     * map directly. Center the 24px dot on the touch point. */
+    lv_obj_set_pos(s_cal_dot, p.x - 12, p.y - 12);
+    lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
+    if (s_cal_readout) {
+        char b[32];
+        snprintf(b, sizeof(b), "x %d   y %d", (int)p.x, (int)p.y);
+        lv_label_set_text(s_cal_readout, b);
+    }
+}
+
+static void cal_swap_cb(lv_event_t *e) { s_tc_swap = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); touch_apply(); }
+static void cal_mx_cb(lv_event_t *e)   { s_tc_mx   = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); touch_apply(); }
+static void cal_my_cb(lv_event_t *e)   { s_tc_my   = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); touch_apply(); }
+
+static void cal_save_cb(lv_event_t *e)
+{
+    (void)e;
+    cal_save();
+    if (s_cal_readout) lv_label_set_text(s_cal_readout, "Saved");
+}
+
+static lv_obj_t *cal_toggle_row(lv_obj_t *list, const char *label, bool on, lv_event_cb_t cb)
+{
+    lv_obj_t *row = settings_row(list, label);
+    lv_obj_t *sw = lv_switch_create(row);
+    if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(theme()->accent), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    return sw;
+}
+
+static void show_touchcal(void)
+{
+    clear_content();
+    back_button(s_content);
+
+    lv_obj_t *list = lv_obj_create(s_content);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_size(list, 560, LV_SIZE_CONTENT);
+    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 56);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_gap(list, 14, LV_PART_MAIN);
+    lv_obj_clear_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+
+    text(list, "Drag a finger across the screen. Toggle the switches\n"
+               "until the dot sits under your fingertip, then Save.",
+         theme()->muted, NULL);
+
+    cal_toggle_row(list, "Swap X / Y", s_tc_swap, cal_swap_cb);
+    cal_toggle_row(list, "Flip X",     s_tc_mx,   cal_mx_cb);
+    cal_toggle_row(list, "Flip Y",     s_tc_my,   cal_my_cb);
+
+    lv_obj_t *save = lv_button_create(list);
+    lv_obj_set_style_bg_color(save, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_border_width(save, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(save, cal_save_cb, LV_EVENT_CLICKED, NULL);
+    text(save, "Save", 0x06231B, NULL);
+
+    s_cal_readout = text(list, "x --   y --", theme()->muted, NULL);
+
+    /* Live touch dot, on top of everything (child of the full-screen root). */
+    s_cal_dot = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_cal_dot);
+    lv_obj_set_size(s_cal_dot, 24, 24);
+    lv_obj_set_style_radius(s_cal_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_cal_dot, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_cal_dot, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_cal_dot, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_cal_dot, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_SCROLLABLE);
+    /* base object is non-clickable by default, so touches pass through to content */
+
+    lv_obj_add_event_cb(s_content, cal_pressing_cb, LV_EVENT_PRESSING, NULL);
+}
+
+/* ----------------------------------------------------------------------------
  * 1 Hz tick: advance the clock, refresh status bar + visible clock
  * -------------------------------------------------------------------------- */
 static void tick_cb(lv_timer_t *t)
@@ -397,12 +548,19 @@ void app_main(void)
     }
 
     /* The Tab5 panel is natively 720x1280 portrait. The BSP's default start
-     * enables sw_rotate, which with CONFIG_LVGL_PORT_ENABLE_PPA=y is performed
-     * on the P4's PPA hardware accelerator (not the CPU) -- so rotating to
-     * 1280x720 landscape stays fast and touch stays responsive. */
+     * enables software rotation, so LV_DISPLAY_ROTATION_90 gives 1280x720
+     * landscape with LVGL transforming touch to match. (CPU rotation, not PPA:
+     * PPA rotates the image the opposite way from LVGL's touch transform, which
+     * throws the touch mapping off.) Residual orientation is fixed in Touch setup. */
     lv_display_t *disp = bsp_display_start();
     bsp_display_rotate(disp, LV_DISPLAY_ROTATION_90);
     bsp_display_backlight_on();
+
+    /* Touch orientation: grab the controller handle, load the saved
+     * calibration and apply it before the UI goes up. Tunable in Touch setup. */
+    touch_handle_init();
+    cal_load();
+    touch_apply();
 
     bsp_display_lock(0);
     build_ui();
