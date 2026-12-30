@@ -28,3 +28,6 @@ CONFIG_LV_FONT_MONTSERRAT_48=y
 # ---- Misc ----
 CONFIG_FREERTOS_HZ=1000
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# Rotate on the P4 PPA hardware accelerator (fast landscape; CPU stays free for touch)
+CONFIG_LVGL_PORT_ENABLE_PPA=y

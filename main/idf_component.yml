@@ -5,3 +5,6 @@
 dependencies:
   idf: ">=5.4"
   espressif/m5stack_tab5: "^1.3.0"
+  # Pin >=2.9.1 for PPA hardware rotation + the RGB565/PPA byte-swap fix,
+  # so landscape rotation runs on the P4 accelerator with correct colors.
+  espressif/esp_lvgl_port: ">=2.9.1"
