@@ -393,7 +393,27 @@ void app_main(void)
         nvs_flash_init();
     }
 
-    bsp_display_start();
+    /* Start display with responsive touch + landscape rotation.
+     * The Tab5 panel is natively 720x1280 portrait; the BSP enables software
+     * rotation, so LV_DISPLAY_ROTATION_90 yields true 1280x720 landscape.
+     * The default LVGL task sleeps up to 500ms between polls, and this board
+     * revision has no touch interrupt wired (hardware resistor on the GT911
+     * INT pin), so touch is poll-only and feels laggy -> poll ~60Hz instead. */
+    bsp_display_cfg_t disp_cfg = {
+        .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
+        .buffer_size   = BSP_LCD_H_RES * CONFIG_BSP_LCD_DRAW_BUF_HEIGHT,
+        .double_buffer = true,
+        .flags = {
+            .buff_dma    = true,
+            .buff_spiram = false,
+            .sw_rotate   = true,
+        },
+    };
+    disp_cfg.lvgl_port_cfg.task_max_sleep_ms = 16;   /* was 500 -> ~60Hz touch */
+    disp_cfg.lvgl_port_cfg.task_priority     = 5;    /* above default 4 */
+
+    lv_display_t *disp = bsp_display_start_with_config(&disp_cfg);
+    bsp_display_rotate(disp, LV_DISPLAY_ROTATION_90);
     bsp_display_backlight_on();
 
     bsp_display_lock(0);
