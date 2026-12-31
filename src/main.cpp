@@ -1,0 +1,106 @@
+/*
+ * Anastasia — M5Stack Tab5 (ESP32-P4) launcher OS
+ * Hardware foundation: M5GFX (display + touch + power) with LVGL on top.
+ *
+ * Why M5GFX: it is M5Stack's own driver for this exact board. lcd.init()
+ * brings up the panel AND the board power rails with the charger ON, and
+ * lcd.getTouch() initialises/wakes the GT911 and returns coordinates already
+ * mapped for the active rotation. This is the proven-smooth path taken from a
+ * working Tab5 project (BiscuitManagerTab5) — the piece the generic ESP-IDF
+ * touch BSP got wrong.
+ *
+ * Rotation is owned entirely by M5GFX (setRotation). Because both the display
+ * flush (pushImage) and the touch read (getTouch) run in that same rotated
+ * space, LVGL lives purely in 1280x720 landscape with NO rotation and NO
+ * coordinate transform of its own. That removes the entire class of touch
+ * accuracy / responsiveness bugs we were fighting.
+ *
+ * The UI itself (anastasia_ui.c) is pure LVGL and is shared verbatim with the
+ * desktop simulator.
+ */
+#include <Arduino.h>
+#include <M5GFX.h>
+#include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
+#include <lvgl.h>
+#include <esp_heap_caps.h>
+#include "anastasia_ui.h"
+
+/* ---------------------------------------------------------------------------
+ * Orientation
+ * Landscape with the battery in the RIGHT hand (the keyboard connects to the
+ * plugs on the bottom edge in this orientation). M5GFX rotation 1 = 90 degrees.
+ * If on first flash the battery ends up on the LEFT, change this to 3 — it is
+ * the only knob that controls which hand the battery sits in.
+ * ------------------------------------------------------------------------- */
+static constexpr uint8_t ROTATION = 1;
+
+/* Landscape logical resolution LVGL draws in. */
+static constexpr int32_t SCR_W = 1280;
+static constexpr int32_t SCR_H = 720;
+
+/* Partial draw buffers: 1/6 of the screen each, double-buffered, in PSRAM
+ * (plenty of it — 32 MB — and DMA-capable on the P4). RGB565 = 2 bytes/px. */
+static constexpr int32_t BUF_LINES = SCR_H / 6;            /* 120 lines      */
+static constexpr size_t  BUF_BYTES = (size_t)SCR_W * BUF_LINES * 2;
+
+static M5GFX   lcd;
+static uint8_t *buf1 = nullptr;
+static uint8_t *buf2 = nullptr;
+
+/* LVGL needs a millisecond tick source. */
+static uint32_t tick_cb(void) { return millis(); }
+
+/* Flush: setRotation is active, so push straight through — M5GFX maps the
+ * landscape (x,y,w,h) block onto the physical panel. px_map is RGB565,
+ * little-endian, which matches the DSI panel's native (non-swapped) order. */
+static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
+    const int32_t w = area->x2 - area->x1 + 1;
+    const int32_t h = area->y2 - area->y1 + 1;
+    lcd.startWrite();
+    lcd.pushImage(area->x1, area->y1, w, h, reinterpret_cast<const uint16_t *>(px_map));
+    lcd.endWrite();
+    lv_display_flush_ready(disp);
+}
+
+/* Touch: getTouch() returns landscape coordinates because setRotation is
+ * active — the same call the proven Node manager uses. No transform. */
+static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data) {
+    lgfx::touch_point_t p;
+    if (lcd.getTouch(&p, 1) > 0) {
+        data->point.x = p.x;
+        data->point.y = p.y;
+        data->state   = LV_INDEV_STATE_PRESSED;
+    } else {
+        data->state   = LV_INDEV_STATE_RELEASED;
+    }
+}
+
+void setup(void) {
+    /* Display + touch + power, the M5 way. Charger stays on. */
+    lcd.init();
+    lcd.setRotation(ROTATION);
+    lcd.setBrightness(160);
+
+    /* LVGL */
+    lv_init();
+    lv_tick_set_cb(tick_cb);
+
+    buf1 = static_cast<uint8_t *>(heap_caps_malloc(BUF_BYTES, MALLOC_CAP_SPIRAM));
+    buf2 = static_cast<uint8_t *>(heap_caps_malloc(BUF_BYTES, MALLOC_CAP_SPIRAM));
+
+    lv_display_t *disp = lv_display_create(SCR_W, SCR_H);
+    lv_display_set_flush_cb(disp, flush_cb);
+    lv_display_set_buffers(disp, buf1, buf2, BUF_BYTES, LV_DISPLAY_RENDER_MODE_PARTIAL);
+
+    lv_indev_t *indev = lv_indev_create();
+    lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(indev, touch_cb);
+
+    /* Build the launcher shell (pure LVGL, shared with the simulator). */
+    anastasia_build_ui();
+}
+
+void loop(void) {
+    lv_timer_handler();
+    delay(5);
+}

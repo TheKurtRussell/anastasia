@@ -20,26 +20,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build firmware (ESP-IDF, target esp32p4)
-        uses: espressif/esp-idf-ci-action@v1
+      - uses: actions/setup-python@v5
         with:
-          esp_idf_version: v5.5
-          target: esp32p4
-          path: '.'
-          command: "PIP_CONSTRAINT= pip install -U idf-component-manager && sed -i 's/^idf-component-manager.*/idf-component-manager/' /opt/esp/idf/tools/requirements/requirements.core.txt && idf.py build"
+          python-version: '3.12'
 
-      - name: Assemble web-flasher site
+      - name: Install PlatformIO + esptool
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --quiet platformio "esptool==4.8.1"
+
+      - name: Build firmware (M5GFX + LVGL, Arduino, ESP32-P4)
+        run: pio run -e anastasia
+
+      - name: Assemble web-flasher site (single image, flashed at 0x0)
         run: |
           set -e
-          python -m pip install --quiet esptool
+          BUILD=.pio/build/anastasia
+          BOOT_APP0=$(find "$HOME/.platformio/packages" -path '*tools/partitions/boot_app0.bin' | head -n1)
+          echo "boot_app0: $BOOT_APP0"
+          test -n "$BOOT_APP0"
+
           mkdir -p site
           cp docs/index.html site/index.html
           touch site/.nojekyll
 
-          # Merge the flashable image (single file, written at 0x0)
-          ( cd build && python -m esptool --chip esp32p4 merge_bin -o ../site/anastasia.bin @flash_args )
+          # Merge bootloader + partition table + otadata + app into one image.
+          # Offsets: P4 bootloader 0x2000, partition table 0x8000, otadata
+          # 0xf000, app slot ota_0 0x20000 (all from partitions.csv). An erased
+          # otadata makes the bootloader run ota_0 on first boot.
+          python -m esptool --chip esp32p4 merge_bin -o site/anastasia.bin \
+            --flash_size 16MB \
+            0x2000  "$BUILD/bootloader.bin" \
+            0x8000  "$BUILD/partitions.bin" \
+            0xf000  "$BOOT_APP0" \
+            0x20000 "$BUILD/firmware.bin"
 
-          # ESP Web Tools manifest (P4-capable fork). Single merged image at 0x0.
+          # ESP Web Tools manifest (P4-capable). Single merged image at 0x0.
           cat > site/manifest.json <<'EOF'
           {
             "name": "Anastasia",

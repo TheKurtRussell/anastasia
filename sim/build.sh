@@ -1,14 +1,16 @@
 #!/bin/bash
 # Build and run the Anastasia UI simulator, producing PNGs of each screen.
+# Uses the SAME lv_conf.h (../include) and UI source (../src) as the firmware,
+# so what renders here is what the Tab5 renders.
 set -e
 cd "$(dirname "$0")"
 SIM="$(pwd)"
 
 SRCS=$(find lvgl/src -name '*.c')
 gcc -O2 -w \
-    -I lvgl -I "$SIM" -I ../main \
-    -DLV_CONF_PATH="\"$SIM/lv_conf.h\"" \
-    $SRCS ../main/anastasia_ui.c sim_main.c -lm -o anastasia_sim
+    -I lvgl -I "$SIM" -I ../src -I ../include \
+    -DLV_CONF_PATH="\"$SIM/../include/lv_conf.h\"" \
+    $SRCS ../src/anastasia_ui.c sim_main.c -lm -o anastasia_sim
 
 for screen in home clock settings; do
     ./anastasia_sim "$screen"

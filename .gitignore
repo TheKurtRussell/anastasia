@@ -1,5 +1,11 @@
+# PlatformIO
+.pio/
+
+# ESP-IDF (legacy; kept in git history before the M5GFX/LVGL pivot)
 build/
 sdkconfig
+
+# Simulator artifacts
 sim/lvgl/
 sim/anastasia_sim
 sim/*.ppm
