@@ -420,7 +420,7 @@ void app_main(void)
             .sw_rotate   = true,
         },
     };
-    cfg.lvgl_port_cfg.task_max_sleep_ms = 10;   /* poll ~100Hz, not every 500ms */
+    cfg.lvgl_port_cfg.task_max_sleep_ms = 10;   /* wake often even when idle */
     lv_display_t *disp = bsp_display_start_with_config(&cfg);
     bsp_display_backlight_on();
 
@@ -429,6 +429,22 @@ void app_main(void)
      * 1280x720 and maps the stock BSP touch through the same rotation. */
     if (bsp_display_lock(1000)) {
         lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_90);
+
+        /* Force the touch input to POLLED mode and poll it fast (~80Hz). The
+         * Tab5 touch controller may be registered in interrupt (EVENT) mode; if
+         * its INT line isn't delivering, LVGL reads touch only rarely -> the
+         * multi-second delay + "cooldown". Polling makes it responsive no matter
+         * what the interrupt does, which is what we actually want for a UI. */
+        lv_indev_t *tp = bsp_display_get_input_dev();
+        if (tp) {
+            lv_indev_set_mode(tp, LV_INDEV_MODE_TIMER);
+            lv_timer_t *rt = lv_indev_get_read_timer(tp);
+            if (rt) lv_timer_set_period(rt, 12);
+            ESP_LOGI(TAG, "touch indev forced to polled mode @ ~80Hz");
+        } else {
+            ESP_LOGW(TAG, "no touch indev from BSP");
+        }
+
         build_ui();
         bsp_display_unlock();
     }
