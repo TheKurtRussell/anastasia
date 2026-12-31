@@ -224,6 +224,25 @@ extern "C" void anastasia_host_save_settings(int theme, int analog, int tz) {
     prefs.end();
 }
 
+/* --- Device metrics for the dashboard app --------------------------------- */
+extern "C" void anastasia_host_sysinfo(anastasia_sysinfo_t *o) {
+    if (!o) return;
+    o->batt_pct     = M5.Power.getBatteryLevel();
+    o->batt_volt    = M5.Power.getBatteryVoltage() / 1000.0f;
+    o->batt_curr_ma = M5.Power.getBatteryCurrent();
+    o->charging     = M5.Power.isCharging();
+    o->temp_c       = temperatureRead();
+    o->heap_free    = ESP.getFreeHeap();
+    o->heap_total   = ESP.getHeapSize();
+    o->psram_free   = ESP.getFreePsram();
+    o->psram_total  = ESP.getPsramSize();
+    o->flash_size   = ESP.getFlashChipSize();
+    o->chip         = ESP.getChipModel();
+    o->cpu_mhz      = getCpuFrequencyMhz();
+    o->cores        = ESP.getChipCores();
+    o->uptime_s     = (uint32_t)(millis() / 1000);
+}
+
 /* --- Wi-Fi / NTP --------------------------------------------------------- *
  * The connect + SNTP sync runs in a background task so it never blocks the UI.
  * The task touches only the network (SDIO/C6), never the RTC/I2C directly: it

@@ -36,6 +36,14 @@ void anastasia_host_wifi_scan_get(int i, char *b, int n) {
     if (i >= 0 && i < 3 && n > 0) { strncpy(b, s[i], n - 1); b[n - 1] = 0; }
     else if (n > 0) b[0] = 0;
 }
+void anastasia_host_sysinfo(anastasia_sysinfo_t *o) {
+    o->batt_pct = 72; o->batt_volt = 4.01f; o->batt_curr_ma = 120; o->charging = true;
+    o->temp_c = 41.2f;
+    o->heap_free = 430u * 1024; o->heap_total = 512u * 1024;
+    o->psram_free = 30u * 1048576; o->psram_total = 32u * 1048576;
+    o->flash_size = 16u * 1048576; o->chip = "ESP32-P4";
+    o->cpu_mhz = 360; o->cores = 2; o->uptime_s = 183;
+}
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
@@ -90,6 +98,7 @@ int main(int argc, char **argv)
     else if (strcmp(which, "settings") == 0) anastasia_sim_goto(2);
     else if (strcmp(which, "settime") == 0)  anastasia_sim_goto(3);
     else if (strcmp(which, "wifi") == 0)     anastasia_sim_goto(4);
+    else if (strcmp(which, "dashboard") == 0) anastasia_sim_goto(5);
     pump(120);
     lv_refr_now(d);
     (void)tap;

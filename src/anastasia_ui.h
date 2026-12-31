@@ -12,10 +12,30 @@
 #define ANASTASIA_UI_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Live device metrics for the dashboard app (firmware fills from M5.Power/ESP;
+ * simulator stubs with sample values). */
+typedef struct {
+    int         batt_pct;      /* 0..100, or -1 if unknown */
+    float       batt_volt;     /* volts                    */
+    float       batt_curr_ma;  /* milliamps (+ = charging) */
+    bool        charging;
+    float       temp_c;        /* chip temperature         */
+    uint32_t    heap_free, heap_total;    /* internal RAM, bytes */
+    uint32_t    psram_free, psram_total;  /* PSRAM, bytes        */
+    uint32_t    flash_size;    /* bytes                    */
+    const char *chip;          /* e.g. "ESP32-P4"          */
+    int         cpu_mhz;
+    int         cores;
+    uint32_t    uptime_s;
+} anastasia_sysinfo_t;
+
+void anastasia_host_sysinfo(anastasia_sysinfo_t *out);
 
 /* Wall-clock date/time passed between the UI and the host. */
 typedef struct {

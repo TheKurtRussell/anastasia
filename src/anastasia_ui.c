@@ -45,12 +45,15 @@ static lv_obj_t *s_roll_h, *s_roll_m;
 static lv_obj_t *s_wifi_pass_ta, *s_wifi_status_lbl, *s_wifi_detail_lbl, *s_wifi_list, *s_wifi_scan_lbl;
 static char s_wifi_sel_ssid[33];
 static bool s_wifi_filled;
+static lv_obj_t *s_dash_batt, *s_dash_temp, *s_dash_cpu, *s_dash_ram, *s_dash_psram, *s_dash_up;
 
 static void show_home(void);
 static void show_clock(void);
 static void show_settings(void);
 static void show_set_time(void);
 static void show_wifi(void);
+static void show_dashboard(void);
+static void dashboard_refresh(void);
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
 
@@ -129,40 +132,56 @@ static void clear_content(void)
     s_roll_h = s_roll_m = NULL;
     s_wifi_pass_ta = s_wifi_status_lbl = s_wifi_detail_lbl = NULL;
     s_wifi_list = s_wifi_scan_lbl = NULL;
+    s_dash_batt = s_dash_temp = s_dash_cpu = s_dash_ram = s_dash_psram = s_dash_up = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
 
 static void nav_home_cb(lv_event_t *e)     { (void)e; show_home(); }
-static void nav_clock_cb(lv_event_t *e)    { (void)e; show_clock(); }
-static void nav_settings_cb(lv_event_t *e) { (void)e; show_settings(); }
 static void nav_set_time_cb(lv_event_t *e) { (void)e; show_set_time(); }
 static void nav_wifi_cb(lv_event_t *e)     { (void)e; show_wifi(); }
 
-static void home_tile(lv_obj_t *grid, const char *label, const char *sym,
-                      bool accent, lv_event_cb_t cb)
+/* ----------------------------------------------------------------------------
+ * App framework: a registry drives the home grid. Add an app = add one entry
+ * here plus its show_ function. (Folders can group entries later.)
+ * -------------------------------------------------------------------------- */
+typedef struct {
+    const char *name;
+    const char *icon;      /* an LV_SYMBOL_* */
+    void (*open)(void);
+} app_entry_t;
+
+static void app_open_cb(lv_event_t *e)
+{
+    const app_entry_t *app = (const app_entry_t *)lv_event_get_user_data(e);
+    if (app && app->open) app->open();
+}
+
+static void home_tile(lv_obj_t *grid, const app_entry_t *app)
 {
     lv_obj_t *t = lv_button_create(grid);
     lv_obj_set_size(t, 170, 130);
     lv_obj_set_style_radius(t, 18, LV_PART_MAIN);
     lv_obj_set_style_border_width(t, 0, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(t, lv_color_hex(accent ? theme()->accent : theme()->surface), LV_PART_MAIN);
-    lv_obj_add_event_cb(t, cb, LV_EVENT_CLICKED, NULL);
-    /* Forgiving hit target: whole tile + a margin around it is tappable. */
+    lv_obj_set_style_bg_color(t, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_add_event_cb(t, app_open_cb, LV_EVENT_CLICKED, (void *)app);
     lv_obj_set_ext_click_area(t, 28);
 
-    /* Lay the icon + label directly on the button. A base lv_obj overlay would
-     * be clickable by default (LVGL sets LV_OBJ_FLAG_CLICKABLE on every object)
-     * and would swallow presses in the center; labels are non-clickable, so the
-     * whole button stays one click target. */
+    /* Icon + label directly on the button (no clickable overlay child). */
     lv_obj_set_flex_flow(t, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(t, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_clear_flag(t, LV_OBJ_FLAG_SCROLLABLE);
 
-    uint32_t fg = accent ? 0x06231B : theme()->text;
-    text(t, sym, fg, &lv_font_montserrat_28);
-    lv_obj_t *lbl = text(t, label, fg, NULL);
+    text(t, app->icon, theme()->accent, &lv_font_montserrat_28);
+    lv_obj_t *lbl = text(t, app->name, theme()->text, NULL);
     lv_obj_set_style_pad_top(lbl, 6, LV_PART_MAIN);
 }
+
+static const app_entry_t APPS[] = {
+    { "Clock",     LV_SYMBOL_BELL,     show_clock     },
+    { "Dashboard", LV_SYMBOL_CHARGE,   show_dashboard },
+    { "Settings",  LV_SYMBOL_SETTINGS, show_settings  },
+};
+#define APP_COUNT ((int)(sizeof(APPS) / sizeof(APPS[0])))
 
 static void show_home(void)
 {
@@ -176,8 +195,7 @@ static void show_home(void)
     lv_obj_set_style_pad_gap(grid, 24, LV_PART_MAIN);
     lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
 
-    home_tile(grid, "Clock",    LV_SYMBOL_BELL,     true,  nav_clock_cb);
-    home_tile(grid, "Settings", LV_SYMBOL_SETTINGS, false, nav_settings_cb);
+    for (int i = 0; i < APP_COUNT; i++) home_tile(grid, &APPS[i]);
 }
 
 /* ----------------------------------------------------------------------------
@@ -544,6 +562,83 @@ static void show_wifi(void)
 }
 
 /* ----------------------------------------------------------------------------
+ * Device dashboard (live metrics from the host)
+ * -------------------------------------------------------------------------- */
+static lv_obj_t *stat_tile(lv_obj_t *grid, const char *label)
+{
+    lv_obj_t *c = card(grid);
+    lv_obj_set_size(c, 300, 112);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    text(c, label, theme()->muted, NULL);
+    return text(c, "\xE2\x80\x94", theme()->text, &lv_font_montserrat_28);
+}
+
+static void dashboard_refresh(void)
+{
+    if (!s_dash_batt) return;
+    anastasia_sysinfo_t si; anastasia_host_sysinfo(&si);
+    char b[64];
+
+    if (si.batt_pct >= 0)
+        snprintf(b, sizeof(b), "%d%%  %.2fV%s", si.batt_pct, si.batt_volt,
+                 si.charging ? "  " LV_SYMBOL_CHARGE : "");
+    else
+        snprintf(b, sizeof(b), "%.2fV%s", si.batt_volt, si.charging ? "  " LV_SYMBOL_CHARGE : "");
+    lv_label_set_text(s_dash_batt, b);
+
+    snprintf(b, sizeof(b), "%.1f C", si.temp_c);
+    lv_label_set_text(s_dash_temp, b);
+
+    snprintf(b, sizeof(b), "%d x %d MHz", si.cores, si.cpu_mhz);
+    lv_label_set_text(s_dash_cpu, b);
+
+    snprintf(b, sizeof(b), "%lu / %lu KB",
+             (unsigned long)(si.heap_free / 1024), (unsigned long)(si.heap_total / 1024));
+    lv_label_set_text(s_dash_ram, b);
+
+    snprintf(b, sizeof(b), "%lu / %lu MB",
+             (unsigned long)(si.psram_free / 1048576), (unsigned long)(si.psram_total / 1048576));
+    lv_label_set_text(s_dash_psram, b);
+
+    uint32_t up = si.uptime_s;
+    snprintf(b, sizeof(b), "%luh %02lum", (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60));
+    lv_label_set_text(s_dash_up, b);
+}
+
+static void show_dashboard(void)
+{
+    clear_content();
+    back_button(s_content);
+
+    anastasia_sysinfo_t si; anastasia_host_sysinfo(&si);
+    char title[64];
+    snprintf(title, sizeof(title), "%s     %lu MB flash",
+             si.chip ? si.chip : "Device", (unsigned long)(si.flash_size / 1048576));
+    lv_obj_t *t = text(s_content, title, theme()->muted, NULL);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 6);
+
+    lv_obj_t *grid = lv_obj_create(s_content);
+    lv_obj_remove_style_all(grid);
+    lv_obj_set_size(grid, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(grid, 16, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(grid, 40, LV_PART_MAIN);
+    lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_dash_batt  = stat_tile(grid, "Battery");
+    s_dash_temp  = stat_tile(grid, "Temperature");
+    s_dash_cpu   = stat_tile(grid, "Processor");
+    s_dash_ram   = stat_tile(grid, "Internal RAM");
+    s_dash_psram = stat_tile(grid, "PSRAM");
+    s_dash_up    = stat_tile(grid, "Uptime");
+
+    dashboard_refresh();
+}
+
+/* ----------------------------------------------------------------------------
  * 1 Hz tick
  * -------------------------------------------------------------------------- */
 static void tick_cb(lv_timer_t *t)
@@ -583,6 +678,7 @@ static void tick_cb(lv_timer_t *t)
         char d[96]; anastasia_host_wifi_detail(d, sizeof(d));
         lv_label_set_text(s_wifi_detail_lbl, d);
     }
+    if (s_dash_batt) dashboard_refresh();
     analog_tick();
 }
 
@@ -624,5 +720,6 @@ void anastasia_sim_goto(int which)
     else if (which == 2) show_settings();
     else if (which == 3) show_set_time();
     else if (which == 4) show_wifi();
+    else if (which == 5) show_dashboard();
     else                 show_home();
 }
