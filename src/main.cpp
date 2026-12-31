@@ -260,6 +260,11 @@ static volatile int g_scan_count = 0;
 static char         g_scan_ssids[24][33];
 static volatile bool g_wifi_busy = false;  /* only one radio op at a time */
 
+/* Control Center state (persisted). */
+static bool g_wifi_on  = false;   /* keep Wi-Fi connected (vs on-demand sync) */
+static bool g_airplane = false;
+static bool g_rotlock  = false;
+
 /* Bring the C6 link up once; set the Tab5 SDIO2 pins defensively. */
 static void wifi_radio_up(void) {
     WiFi.setPins(12, 13, 11, 10, 9, 8, 15);   /* clk,cmd,d0,d1,d2,d3,rst */
@@ -289,6 +294,8 @@ static void scan_task(void *arg) {
 static void wifi_task(void *arg) {
     (void)arg;
     g_wifi_status = 1;
+
+    if (g_airplane) { g_wifi_status = 0; g_wifi_busy = false; vTaskDelete(NULL); return; }
 
     char ssid[64] = {0}, pass[80] = {0};
     int  tz = -5;
@@ -335,8 +342,9 @@ static void wifi_task(void *arg) {
         g_rtc_pending = true;
         g_wifi_status = 3;
     }
-    /* Done: drop the radio so the C6 link goes idle. */
-    WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
+    /* Keep the link up only if Wi-Fi is toggled on; otherwise it was an
+     * on-demand time sync, so drop the radio to idle the C6. */
+    if (!g_wifi_on) { WiFi.disconnect(true); WiFi.mode(WIFI_OFF); }
     g_wifi_busy = false;
     vTaskDelete(NULL);
 }
@@ -371,6 +379,42 @@ extern "C" void anastasia_host_wifi_scan_get(int i, char *buf, int len) {
     if (i < 0 || i >= g_scan_count) { buf[0] = 0; return; }
     strncpy(buf, g_scan_ssids[i], len - 1); buf[len - 1] = 0;
 }
+
+/* --- Control Center: brightness + radio/flag toggles ---------------------- */
+extern "C" void anastasia_host_set_brightness(int b) {
+    if (b < 20) b = 20; if (b > 255) b = 255;
+    M5.Display.setBrightness((uint8_t)b);
+    prefs.begin("anastasia", false); prefs.putInt("bri", b); prefs.end();
+}
+extern "C" int anastasia_host_get_brightness(void) {
+    prefs.begin("anastasia", true); int b = prefs.getInt("bri", 160); prefs.end();
+    return b;
+}
+extern "C" bool anastasia_host_wifi_is_on(void) { return g_wifi_on; }
+extern "C" void anastasia_host_wifi_set_on(bool on) {
+    g_wifi_on = on;
+    prefs.begin("anastasia", false); prefs.putBool("wifi_on", on); prefs.end();
+    if (on && !g_airplane) {
+        anastasia_host_wifi_connect();
+    } else {
+        WiFi.disconnect(true); WiFi.mode(WIFI_OFF); g_wifi_status = 0;
+    }
+}
+extern "C" bool anastasia_host_airplane_get(void) { return g_airplane; }
+extern "C" void anastasia_host_airplane_set(bool on) {
+    g_airplane = on;
+    prefs.begin("anastasia", false); prefs.putBool("airplane", on); prefs.end();
+    if (on) {
+        WiFi.disconnect(true); WiFi.mode(WIFI_OFF); g_wifi_status = 0;
+    } else if (g_wifi_on) {
+        anastasia_host_wifi_connect();
+    }
+}
+extern "C" bool anastasia_host_rotlock_get(void) { return g_rotlock; }
+extern "C" void anastasia_host_rotlock_set(bool on) {
+    g_rotlock = on;
+    prefs.begin("anastasia", false); prefs.putBool("rotlock", on); prefs.end();
+}
 extern "C" void anastasia_host_wifi_detail(char *buf, int len) {
     if (!buf || len <= 0) return;
     strncpy(buf, g_wifi_detail, len - 1);
@@ -396,7 +440,12 @@ void setup(void) {
     auto cfg = M5.config();
     M5.begin(cfg);              /* panel + touch + power (charger on) + RTC/IMU */
     M5.Display.setRotation(ROTATION);
-    M5.Display.setBrightness(160);
+    prefs.begin("anastasia", true);
+    M5.Display.setBrightness((uint8_t)prefs.getInt("bri", 160));
+    g_wifi_on  = prefs.getBool("wifi_on", false);
+    g_airplane = prefs.getBool("airplane", false);
+    g_rotlock  = prefs.getBool("rotlock", false);
+    prefs.end();
     seed_rtc_if_unset();
     (void)temperatureRead();   /* warm up the temp sensor so the dashboard's
                                   first read doesn't stall the UI */
@@ -422,10 +471,10 @@ void setup(void) {
 
     anastasia_build_ui();
 
-    /* Auto-sync time on boot if Wi-Fi credentials are saved. */
+    /* Auto-sync time on boot if Wi-Fi credentials are saved (unless airplane). */
     char ssid[64] = {0};
     anastasia_host_wifi_get_ssid(ssid, sizeof(ssid));
-    if (ssid[0]) anastasia_host_wifi_connect();
+    if (!g_airplane && ssid[0]) anastasia_host_wifi_connect();
 }
 
 void loop(void) {

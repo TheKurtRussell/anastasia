@@ -47,6 +47,7 @@ static char s_wifi_sel_ssid[33];
 static bool s_wifi_filled;
 static lv_obj_t *s_dash_batt, *s_dash_temp, *s_dash_cpu, *s_dash_ram, *s_dash_psram, *s_dash_up;
 static lv_obj_t *s_pages, *s_dots;
+static lv_obj_t *s_cc, *s_cc_wifi, *s_cc_air, *s_cc_rot;   /* control center */
 
 static void show_home(void);
 static void show_clock(void);
@@ -760,6 +761,151 @@ static void tick_cb(lv_timer_t *t)
 }
 
 /* ----------------------------------------------------------------------------
+ * Control Center  (swipe down from the top edge)
+ * -------------------------------------------------------------------------- */
+static void cc_close(void)
+{
+    if (s_cc) { lv_obj_del(s_cc); s_cc = NULL; s_cc_wifi = s_cc_air = s_cc_rot = NULL; }
+}
+static void cc_backdrop_cb(lv_event_t *e) { (void)e; cc_close(); }
+static void cc_panel_gesture_cb(lv_event_t *e)
+{
+    (void)e;
+    if (lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_TOP) cc_close();
+}
+static void cc_style_toggle(lv_obj_t *btn, bool on)
+{
+    lv_obj_set_style_bg_color(btn, lv_color_hex(on ? theme()->accent : theme()->surface), LV_PART_MAIN);
+}
+static void cc_bright_cb(lv_event_t *e)
+{
+    anastasia_host_set_brightness((int)lv_slider_get_value(lv_event_get_target(e)));
+}
+static void cc_wifi_cb(lv_event_t *e)
+{
+    (void)e;
+    bool on = !anastasia_host_wifi_is_on();
+    anastasia_host_wifi_set_on(on);
+    cc_style_toggle(s_cc_wifi, on);
+    if (on && anastasia_host_airplane_get()) {        /* exit airplane */
+        anastasia_host_airplane_set(false);
+        if (s_cc_air) cc_style_toggle(s_cc_air, false);
+    }
+}
+static void cc_air_cb(lv_event_t *e)
+{
+    (void)e;
+    bool on = !anastasia_host_airplane_get();
+    anastasia_host_airplane_set(on);
+    cc_style_toggle(s_cc_air, on);
+    if (on) {                                         /* airplane kills Wi-Fi */
+        anastasia_host_wifi_set_on(false);
+        if (s_cc_wifi) cc_style_toggle(s_cc_wifi, false);
+    }
+}
+static void cc_rot_cb(lv_event_t *e)
+{
+    (void)e;
+    bool on = !anastasia_host_rotlock_get();
+    anastasia_host_rotlock_set(on);
+    cc_style_toggle(s_cc_rot, on);
+}
+static void cc_info_cb(lv_event_t *e) { (void)e; cc_close(); show_dashboard(); }
+
+static lv_obj_t *cc_toggle(lv_obj_t *parent, const char *icon, const char *label,
+                           bool on, bool enabled, lv_event_cb_t cb)
+{
+    lv_obj_t *cell = lv_obj_create(parent);
+    lv_obj_remove_style_all(cell);
+    lv_obj_set_size(cell, 128, 118);
+    lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(cell, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *b = lv_button_create(cell);
+    lv_obj_set_size(b, 76, 76);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_border_width(b, 0, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(b, 0, LV_PART_MAIN);
+    cc_style_toggle(b, on);
+    lv_obj_set_ext_click_area(b, 10);
+    if (enabled && cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    else lv_obj_set_style_opa(b, LV_OPA_40, LV_PART_MAIN);
+    lv_obj_t *g = text(b, icon, 0xFFFFFF, &lv_font_montserrat_28);
+    lv_obj_center(g);
+
+    lv_obj_t *l = text(cell, label, theme()->muted, NULL);
+    lv_obj_set_style_pad_top(l, 6, LV_PART_MAIN);
+    return b;
+}
+
+static void open_control_center(void)
+{
+    if (s_cc) return;
+
+    s_cc = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_cc);
+    lv_obj_set_size(s_cc, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_cc, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_cc, LV_OPA_50, LV_PART_MAIN);
+    lv_obj_add_flag(s_cc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(s_cc, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_cc, cc_backdrop_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *panel = lv_obj_create(s_cc);
+    lv_obj_set_size(panel, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_align(panel, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(theme()->bg), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(panel, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(panel, 28, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(panel, 30, LV_PART_MAIN);
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(panel, 18, LV_PART_MAIN);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(panel, cc_panel_gesture_cb, LV_EVENT_GESTURE, NULL);
+
+    text(panel, "Control Center", theme()->text, &lv_font_montserrat_28);
+
+    /* Brightness */
+    text(panel, "Brightness", theme()->muted, NULL);
+    lv_obj_t *sld = lv_slider_create(panel);
+    lv_obj_set_width(sld, LV_PCT(100));
+    lv_obj_set_style_bg_color(sld, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(sld, lv_color_hex(theme()->accent), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(sld, lv_color_hex(theme()->accent), LV_PART_KNOB);
+    lv_slider_set_range(sld, 20, 255);
+    lv_slider_set_value(sld, anastasia_host_get_brightness(), LV_ANIM_OFF);
+    lv_obj_add_event_cb(sld, cc_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    /* Toggle row */
+    lv_obj_t *trow = lv_obj_create(panel);
+    lv_obj_remove_style_all(trow);
+    lv_obj_set_size(trow, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(trow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(trow, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_top(trow, 6, LV_PART_MAIN);
+    lv_obj_clear_flag(trow, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_cc_wifi = cc_toggle(trow, LV_SYMBOL_WIFI, "Wi-Fi",
+                          anastasia_host_wifi_is_on(), true, cc_wifi_cb);
+    s_cc_air  = cc_toggle(trow, LV_SYMBOL_GPS, "Airplane",
+                          anastasia_host_airplane_get(), true, cc_air_cb);
+    s_cc_rot  = cc_toggle(trow, LV_SYMBOL_LOOP, "Rotate Lock",
+                          anastasia_host_rotlock_get(), true, cc_rot_cb);
+    cc_toggle(trow, LV_SYMBOL_BLUETOOTH, "BLE", false, false, NULL);
+    cc_toggle(trow, LV_SYMBOL_LIST, "Device", false, true, cc_info_cb);
+}
+
+/* Top-edge gesture catcher: a downward swipe from the status bar opens CC. */
+static void cc_trigger_cb(lv_event_t *e)
+{
+    (void)e;
+    if (lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_BOTTOM) open_control_center();
+}
+
+/* ----------------------------------------------------------------------------
  * Entry point
  * -------------------------------------------------------------------------- */
 void anastasia_build_ui(void)
@@ -788,6 +934,17 @@ void anastasia_build_ui(void)
     lv_obj_clear_flag(s_content, LV_OBJ_FLAG_SCROLLABLE);
 
     show_home();
+
+    /* Transparent catcher over the status bar: swipe down here = Control Center.
+     * Lives on s_root (survives screen changes) and sits above content. */
+    lv_obj_t *trigger = lv_obj_create(s_root);
+    lv_obj_remove_style_all(trigger);
+    lv_obj_set_size(trigger, LV_PCT(100), 44);
+    lv_obj_align(trigger, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_add_flag(trigger, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(trigger, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(trigger, cc_trigger_cb, LV_EVENT_GESTURE, NULL);
+
     lv_timer_create(tick_cb, 1000, NULL);
 }
 
@@ -798,5 +955,6 @@ void anastasia_sim_goto(int which)
     else if (which == 3) show_set_time();
     else if (which == 4) show_wifi();
     else if (which == 5) show_dashboard();
+    else if (which == 6) { show_home(); open_control_center(); }
     else                 show_home();
 }

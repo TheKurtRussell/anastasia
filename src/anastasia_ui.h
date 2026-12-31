@@ -86,6 +86,16 @@ int  anastasia_host_wifi_scan_state(void);
 int  anastasia_host_wifi_scan_count(void);
 void anastasia_host_wifi_scan_get(int index, char *buf, int buflen);
 
+/* --- Control Center: brightness + radio/flag toggles ---------------------- */
+void anastasia_host_set_brightness(int b);     /* 20..255, applied + persisted */
+int  anastasia_host_get_brightness(void);
+bool anastasia_host_wifi_is_on(void);
+void anastasia_host_wifi_set_on(bool on);      /* on: connect + stay; off: radio off */
+bool anastasia_host_airplane_get(void);
+void anastasia_host_airplane_set(bool on);     /* on: all radios off */
+bool anastasia_host_rotlock_get(void);
+void anastasia_host_rotlock_set(bool on);      /* stored; effective once rotation ships */
+
 /* --- UI entry points ----------------------------------------------------- */
 
 /* Build the whole UI on the active LVGL screen. Call once, with the LVGL

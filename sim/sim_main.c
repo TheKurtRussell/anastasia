@@ -44,6 +44,15 @@ void anastasia_host_sysinfo(anastasia_sysinfo_t *o) {
     o->flash_size = 16u * 1048576; o->chip = "ESP32-P4";
     o->cpu_mhz = 360; o->cores = 2; o->uptime_s = 183;
 }
+static int sim_bri = 160; static bool sim_wifi_on = false, sim_air = false, sim_rot = false;
+void anastasia_host_set_brightness(int b) { sim_bri = b; }
+int anastasia_host_get_brightness(void) { return sim_bri; }
+bool anastasia_host_wifi_is_on(void) { return sim_wifi_on; }
+void anastasia_host_wifi_set_on(bool on) { sim_wifi_on = on; }
+bool anastasia_host_airplane_get(void) { return sim_air; }
+void anastasia_host_airplane_set(bool on) { sim_air = on; }
+bool anastasia_host_rotlock_get(void) { return sim_rot; }
+void anastasia_host_rotlock_set(bool on) { sim_rot = on; }
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
@@ -99,6 +108,7 @@ int main(int argc, char **argv)
     else if (strcmp(which, "settime") == 0)  anastasia_sim_goto(3);
     else if (strcmp(which, "wifi") == 0)     anastasia_sim_goto(4);
     else if (strcmp(which, "dashboard") == 0) anastasia_sim_goto(5);
+    else if (strcmp(which, "cc") == 0)        anastasia_sim_goto(6);
     pump(120);
     lv_refr_now(d);
     (void)tap;
