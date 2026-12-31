@@ -4,21 +4,34 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Anastasia — Tab5 web flasher</title>
-  <script type="module" src="https://unpkg.com/tasmota-esp-web-tools@13.0.0/dist/install-button.js?module"></script>
   <style>
-    :root { --bg:#0b0f14; --panel:#151c24; --edge:#232c36; --ink:#e7ecf0; --muted:#8e9aa6; --accent:#3b82f6; }
+    :root { --bg:#0b0f14; --panel:#151c24; --edge:#232c36; --ink:#e7ecf0; --muted:#8e9aa6; --accent:#3b82f6; --good:#35c46a; --bad:#f05050; }
     *{box-sizing:border-box}
     body{margin:0;background:var(--bg);color:var(--ink);
       font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:40px 16px}
     .wrap{max-width:640px;margin:0 auto}
     h1{font-size:26px;margin:0 0 4px}
+    h2{font-size:15px;margin:0 0 10px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
     .sub{color:var(--muted);margin:0 0 28px}
     .card{background:var(--panel);border:1px solid var(--edge);border-radius:14px;padding:22px 24px;margin:16px 0}
-    esp-web-install-button{--esp-tools-button-color:#06121f;--esp-tools-button-text-color:#06121f}
-    button[slot=activate]{background:var(--accent);color:#06121f;font-weight:600;border:0;
-      padding:12px 20px;border-radius:10px;font-size:15px;cursor:pointer}
+    button.flash{background:var(--accent);color:#06121f;font-weight:600;border:0;
+      padding:13px 22px;border-radius:10px;font-size:15px;cursor:pointer}
+    button.flash:disabled{opacity:.5;cursor:default}
+    .row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+    select{background:#0b0f14;color:var(--ink);border:1px solid var(--edge);border-radius:8px;padding:8px 10px;font-size:14px}
+    label.small{color:var(--muted);font-size:13px}
+    .bar{height:10px;background:#0b0f14;border:1px solid var(--edge);border-radius:6px;overflow:hidden;margin:16px 0 6px;display:none}
+    .bar > i{display:block;height:100%;width:0;background:var(--accent);transition:width .15s}
+    #status{font-size:13px;color:var(--muted);min-height:18px}
+    pre#log{background:#0b0f14;border:1px solid var(--edge);border-radius:8px;padding:10px 12px;
+      font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#b9c3ce;
+      max-height:180px;overflow:auto;white-space:pre-wrap;margin:14px 0 0;display:none}
     ol{color:var(--muted);padding-left:20px} ol li{margin:6px 0}
+    a{color:var(--accent)}
     code{background:#0b0f14;border:1px solid var(--edge);border-radius:5px;padding:1px 6px;font-size:13px}
+    details{margin-top:4px}
+    summary{cursor:pointer;color:var(--muted)}
+    .warn{color:var(--bad)}
     footer{color:var(--muted);font-size:12px;margin-top:28px;text-align:center}
   </style>
 </head>
@@ -28,22 +41,118 @@
     <p class="sub">Tab5 launcher OS — Phase 0. Flash it to your M5Stack Tab5 from the browser.</p>
 
     <div class="card">
-      <p style="margin:0 0 16px">Plug the Tab5 in over USB-C, then:</p>
-      <esp-web-install-button manifest="https://thekurtrussell.github.io/anastasia/manifest.json">
-        <button slot="activate">Flash Anastasia</button>
-      </esp-web-install-button>
+      <h2>Flash</h2>
+      <p style="margin:0 0 16px">Plug the Tab5 in over USB-C, then click flash and pick its serial port.</p>
+      <div class="row">
+        <button id="flashBtn" class="flash">Flash Anastasia</button>
+        <label class="small">Speed
+          <select id="baud">
+            <option value="921600" selected>921600 (fast)</option>
+            <option value="460800">460800</option>
+            <option value="230400">230400</option>
+            <option value="115200">115200 (safe)</option>
+          </select>
+        </label>
+      </div>
+      <div class="bar" id="bar"><i id="barFill"></i></div>
+      <div id="status"></div>
+      <pre id="log"></pre>
+      <p class="small" id="nosupport" style="display:none" >
+        <span class="warn">This browser can't flash.</span> Use <b>Chrome</b> or <b>Edge</b> on a desktop — Web Serial
+        isn't available on Safari, Firefox, or phones.</p>
     </div>
 
     <div class="card">
-      <ol>
-        <li>Use <b>Chrome</b> or <b>Edge</b> on a desktop — Web Serial isn't supported on Safari, Firefox, or phones.</li>
-        <li>Connect the Tab5 over USB-C, click <b>Flash Anastasia</b>, choose <b>Install</b>, and pick its serial port.</li>
-        <li>If the port doesn't appear or flashing stalls, hold the Tab5's <code>BOOT</code> button while connecting, then retry.</li>
-        <li>Updates are dual-slot and self-recovering — a bad flash lands in the spare slot and the device rolls back, so it won't brick.</li>
-      </ol>
+      <details>
+        <summary>Manual flash (fallback)</summary>
+        <p style="margin:14px 0 8px">If the button above doesn't work, flash the same image by hand — this always works:</p>
+        <ol>
+          <li>Download the firmware: <a href="anastasia.bin" download>anastasia.bin</a></li>
+          <li>Open <a href="https://espressif.github.io/esptool-js/" target="_blank" rel="noopener">espressif.github.io/esptool-js</a> in Chrome or Edge.</li>
+          <li><b>Connect</b> → pick the Tab5's serial port.</li>
+          <li>Set <b>Flash Address</b> to <code>0x0</code>, choose <code>anastasia.bin</code>, then <b>Program</b>.</li>
+        </ol>
+      </details>
     </div>
 
-    <footer>Built by GitHub Actions · MIT licensed · placeholder name</footer>
+    <footer>First boot runs a quick 3-point touch calibration. Hold the screen at startup to recalibrate.</footer>
   </div>
+
+  <script type="module">
+    import { ESPLoader, Transport } from "https://cdn.jsdelivr.net/npm/esptool-js@0.5.4/+esm";
+
+    const $ = (id) => document.getElementById(id);
+    const btn = $("flashBtn"), baudSel = $("baud"), bar = $("bar"), barFill = $("barFill"),
+          statusEl = $("status"), logEl = $("log");
+
+    if (!navigator.serial) { $("nosupport").style.display = "block"; btn.disabled = true; }
+
+    const setStatus = (t) => { statusEl.textContent = t; };
+    const term = {
+      clean() { logEl.textContent = ""; },
+      writeLine(d) { logEl.style.display = "block"; logEl.textContent += d + "\n"; logEl.scrollTop = logEl.scrollHeight; },
+      write(d) { logEl.style.display = "block"; logEl.textContent += d; logEl.scrollTop = logEl.scrollHeight; },
+    };
+
+    function bufToBinaryString(buf) {
+      const bytes = new Uint8Array(buf);
+      let out = "";
+      const CH = 0x8000;
+      for (let i = 0; i < bytes.length; i += CH) {
+        out += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+      }
+      return out;
+    }
+
+    btn.addEventListener("click", async () => {
+      let transport, esploader;
+      btn.disabled = true;
+      bar.style.display = "block"; barFill.style.width = "0%";
+      try {
+        setStatus("Select the Tab5's serial port…");
+        const device = await navigator.serial.requestPort({});
+        transport = new Transport(device, true);
+
+        setStatus("Connecting…");
+        esploader = new ESPLoader({
+          transport,
+          baudrate: parseInt(baudSel.value, 10),
+          romBaudrate: 115200,
+          terminal: term,
+        });
+        const chip = await esploader.main();
+        setStatus("Connected to " + chip + ". Downloading firmware…");
+
+        const resp = await fetch("anastasia.bin", { cache: "no-store" });
+        if (!resp.ok) throw new Error("couldn't fetch firmware (" + resp.status + ")");
+        const data = bufToBinaryString(await resp.arrayBuffer());
+
+        setStatus("Flashing…");
+        await esploader.writeFlash({
+          fileArray: [{ data, address: 0x0 }],
+          flashSize: "keep",
+          flashMode: "keep",
+          flashFreq: "keep",
+          eraseAll: false,
+          compress: true,
+          reportProgress: (i, written, total) => {
+            const pct = Math.round((written / total) * 100);
+            barFill.style.width = pct + "%";
+            setStatus("Flashing… " + pct + "%");
+          },
+        });
+
+        setStatus("Done — resetting the Tab5.");
+        try { await esploader.hardReset(); } catch (e) {}
+      } catch (e) {
+        setStatus("");
+        term.writeLine("Error: " + (e && e.message ? e.message : e));
+        term.writeLine("If this keeps happening, use the manual flash below — it always works.");
+      } finally {
+        try { await transport.disconnect(); } catch (e) {}
+        btn.disabled = false;
+      }
+    });
+  </script>
 </body>
 </html>
