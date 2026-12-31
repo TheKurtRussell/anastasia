@@ -46,6 +46,7 @@ static lv_obj_t *s_wifi_pass_ta, *s_wifi_status_lbl, *s_wifi_detail_lbl, *s_wifi
 static char s_wifi_sel_ssid[33];
 static bool s_wifi_filled;
 static lv_obj_t *s_dash_batt, *s_dash_temp, *s_dash_cpu, *s_dash_ram, *s_dash_psram, *s_dash_up;
+static lv_obj_t *s_pages, *s_dots;
 
 static void show_home(void);
 static void show_clock(void);
@@ -56,6 +57,15 @@ static void show_dashboard(void);
 static void dashboard_refresh(void);
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
+
+/* Scale an RGB hex colour by a factor (for icon gradients). */
+static uint32_t shade(uint32_t c, float f)
+{
+    uint32_t r = (uint32_t)(((c >> 16) & 0xFF) * f);
+    uint32_t g = (uint32_t)(((c >> 8) & 0xFF) * f);
+    uint32_t b = (uint32_t)((c & 0xFF) * f);
+    return (r << 16) | (g << 8) | b;
+}
 
 static const char *WEEKDAYS[7] = { "Sunday", "Monday", "Tuesday", "Wednesday",
                                    "Thursday", "Friday", "Saturday" };
@@ -133,6 +143,7 @@ static void clear_content(void)
     s_wifi_pass_ta = s_wifi_status_lbl = s_wifi_detail_lbl = NULL;
     s_wifi_list = s_wifi_scan_lbl = NULL;
     s_dash_batt = s_dash_temp = s_dash_cpu = s_dash_ram = s_dash_psram = s_dash_up = NULL;
+    s_pages = s_dots = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
 
@@ -141,14 +152,23 @@ static void nav_set_time_cb(lv_event_t *e) { (void)e; show_set_time(); }
 static void nav_wifi_cb(lv_event_t *e)     { (void)e; show_wifi(); }
 
 /* ----------------------------------------------------------------------------
- * App framework: a registry drives the home grid. Add an app = add one entry
- * here plus its show_ function. (Folders can group entries later.)
+ * App framework + iOS-style springboard. A registry drives swipeable pages of
+ * app icons. Add an app = add one entry here plus its show_ function.
  * -------------------------------------------------------------------------- */
 typedef struct {
     const char *name;
     const char *icon;      /* an LV_SYMBOL_* */
+    uint32_t    color;     /* icon gradient base colour */
     void (*open)(void);
 } app_entry_t;
+
+static const app_entry_t APPS[] = {
+    { "Clock",     LV_SYMBOL_BELL,     0x0A84FF, show_clock     },
+    { "Dashboard", LV_SYMBOL_CHARGE,   0x30D158, show_dashboard },
+    { "Settings",  LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings  },
+};
+#define APP_COUNT   ((int)(sizeof(APPS) / sizeof(APPS[0])))
+#define APPS_PER_PAGE 8     /* 4 columns x 2 rows */
 
 static void app_open_cb(lv_event_t *e)
 {
@@ -156,46 +176,97 @@ static void app_open_cb(lv_event_t *e)
     if (app && app->open) app->open();
 }
 
-static void home_tile(lv_obj_t *grid, const app_entry_t *app)
+/* One iOS-style icon: rounded gradient square (the tap target) + label below. */
+static void app_icon(lv_obj_t *page, const app_entry_t *app)
 {
-    lv_obj_t *t = lv_button_create(grid);
-    lv_obj_set_size(t, 170, 130);
-    lv_obj_set_style_radius(t, 18, LV_PART_MAIN);
-    lv_obj_set_style_border_width(t, 0, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(t, lv_color_hex(theme()->surface), LV_PART_MAIN);
-    lv_obj_add_event_cb(t, app_open_cb, LV_EVENT_CLICKED, (void *)app);
-    lv_obj_set_ext_click_area(t, 28);
+    lv_obj_t *cell = lv_obj_create(page);
+    lv_obj_remove_style_all(cell);
+    lv_obj_set_size(cell, 132, 148);
+    lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(cell, LV_OBJ_FLAG_CLICKABLE);
 
-    /* Icon + label directly on the button (no clickable overlay child). */
-    lv_obj_set_flex_flow(t, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(t, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_clear_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *icon = lv_button_create(cell);
+    lv_obj_set_size(icon, 106, 106);
+    lv_obj_set_style_radius(icon, 26, LV_PART_MAIN);
+    lv_obj_set_style_border_width(icon, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(icon, lv_color_hex(app->color), LV_PART_MAIN);
+    lv_obj_set_style_bg_grad_color(icon, lv_color_hex(shade(app->color, 0.62f)), LV_PART_MAIN);
+    lv_obj_set_style_bg_grad_dir(icon, LV_GRAD_DIR_VER, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(icon, 18, LV_PART_MAIN);
+    lv_obj_set_style_shadow_color(icon, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_shadow_opa(icon, LV_OPA_40, LV_PART_MAIN);
+    lv_obj_set_ext_click_area(icon, 12);
+    lv_obj_add_event_cb(icon, app_open_cb, LV_EVENT_CLICKED, (void *)app);
+    lv_obj_set_flex_flow(icon, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(icon, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(icon, LV_OBJ_FLAG_SCROLLABLE);
+    text(icon, app->icon, 0xFFFFFF, &lv_font_montserrat_28);
 
-    text(t, app->icon, theme()->accent, &lv_font_montserrat_28);
-    lv_obj_t *lbl = text(t, app->name, theme()->text, NULL);
-    lv_obj_set_style_pad_top(lbl, 6, LV_PART_MAIN);
+    lv_obj_t *lbl = text(cell, app->name, theme()->text, NULL);
+    lv_obj_set_style_pad_top(lbl, 8, LV_PART_MAIN);
 }
 
-static const app_entry_t APPS[] = {
-    { "Clock",     LV_SYMBOL_BELL,     show_clock     },
-    { "Dashboard", LV_SYMBOL_CHARGE,   show_dashboard },
-    { "Settings",  LV_SYMBOL_SETTINGS, show_settings  },
-};
-#define APP_COUNT ((int)(sizeof(APPS) / sizeof(APPS[0])))
+static void pages_changed_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!s_pages || !s_dots) return;
+    lv_obj_t *act = lv_tileview_get_tile_act(s_pages);
+    int idx = act ? (int)(intptr_t)lv_obj_get_user_data(act) : 0;
+    uint32_t n = lv_obj_get_child_count(s_dots);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *d = lv_obj_get_child(s_dots, i);
+        bool on = ((int)i == idx);
+        lv_obj_set_style_bg_color(d, lv_color_hex(on ? theme()->text : theme()->muted), 0);
+        lv_obj_set_style_opa(d, on ? LV_OPA_COVER : LV_OPA_50, 0);
+    }
+}
 
 static void show_home(void)
 {
     clear_content();
 
-    lv_obj_t *grid = lv_obj_create(s_content);
-    lv_obj_remove_style_all(grid);
-    lv_obj_set_size(grid, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_gap(grid, 24, LV_PART_MAIN);
-    lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+    int pages = (APP_COUNT + APPS_PER_PAGE - 1) / APPS_PER_PAGE;
+    if (pages < 1) pages = 1;
 
-    for (int i = 0; i < APP_COUNT; i++) home_tile(grid, &APPS[i]);
+    s_pages = lv_tileview_create(s_content);
+    lv_obj_remove_style_all(s_pages);
+    lv_obj_set_size(s_pages, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_opa(s_pages, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_add_event_cb(s_pages, pages_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    for (int p = 0; p < pages; p++) {
+        lv_obj_t *tile = lv_tileview_add_tile(s_pages, (uint8_t)p, 0, LV_DIR_HOR);
+        lv_obj_set_user_data(tile, (void *)(intptr_t)p);
+        lv_obj_set_style_pad_all(tile, 48, LV_PART_MAIN);
+        lv_obj_set_style_pad_row(tile, 24, LV_PART_MAIN);
+        lv_obj_set_style_pad_column(tile, 44, LV_PART_MAIN);
+        lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+        for (int i = p * APPS_PER_PAGE; i < APP_COUNT && i < (p + 1) * APPS_PER_PAGE; i++)
+            app_icon(tile, &APPS[i]);
+    }
+
+    /* Page dots. */
+    s_dots = lv_obj_create(s_content);
+    lv_obj_remove_style_all(s_dots);
+    lv_obj_set_size(s_dots, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(s_dots, LV_ALIGN_BOTTOM_MID, 0, -14);
+    lv_obj_set_flex_flow(s_dots, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_gap(s_dots, 10, LV_PART_MAIN);
+    lv_obj_clear_flag(s_dots, LV_OBJ_FLAG_SCROLLABLE);
+    for (int p = 0; p < pages; p++) {
+        lv_obj_t *d = lv_obj_create(s_dots);
+        lv_obj_remove_style_all(d);
+        lv_obj_set_size(d, 10, 10);
+        lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(d, lv_color_hex(p == 0 ? theme()->text : theme()->muted), LV_PART_MAIN);
+        lv_obj_set_style_opa(d, p == 0 ? LV_OPA_COVER : LV_OPA_50, LV_PART_MAIN);
+    }
+    if (pages < 2) lv_obj_add_flag(s_dots, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* ----------------------------------------------------------------------------
@@ -320,11 +391,12 @@ static void show_settings(void)
 
     lv_obj_t *list = lv_obj_create(s_content);
     lv_obj_remove_style_all(list);
-    lv_obj_set_size(list, 560, LV_SIZE_CONTENT);
+    lv_obj_set_size(list, 620, lv_display_get_vertical_resolution(lv_display_get_default()) - 44 - 64);
     lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 56);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_gap(list, 14, LV_PART_MAIN);
-    lv_obj_clear_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_pad_right(list, 8, LV_PART_MAIN);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);   /* scrolling settings list */
 
     lv_obj_t *r1 = settings_row(list, "Theme");
     lv_obj_t *dd = lv_dropdown_create(r1);
