@@ -126,16 +126,17 @@ static void home_tile(lv_obj_t *grid, const char *label, const char *sym,
     /* Forgiving hit target: whole tile + a margin around it is tappable. */
     lv_obj_set_ext_click_area(t, 28);
 
-    lv_obj_t *col = lv_obj_create(t);
-    lv_obj_remove_style_all(col);
-    lv_obj_set_size(col, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    /* Lay the icon + label directly on the button. A base lv_obj overlay would
+     * be clickable by default (LVGL sets LV_OBJ_FLAG_CLICKABLE on every object)
+     * and would swallow presses in the center; labels are non-clickable, so the
+     * whole button stays one click target. */
+    lv_obj_set_flex_flow(t, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(t, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(t, LV_OBJ_FLAG_SCROLLABLE);
 
     uint32_t fg = accent ? 0x06231B : theme()->text;
-    text(col, sym, fg, &lv_font_montserrat_28);
-    lv_obj_t *lbl = text(col, label, fg, NULL);
+    text(t, sym, fg, &lv_font_montserrat_28);
+    lv_obj_t *lbl = text(t, label, fg, NULL);
     lv_obj_set_style_pad_top(lbl, 6, LV_PART_MAIN);
 }
 
