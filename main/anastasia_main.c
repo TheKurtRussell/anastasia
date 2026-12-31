@@ -127,8 +127,10 @@ static void my_touch_read(lv_indev_t *drv, lv_indev_data_t *data)
     if (touch_read_raw(&rx, &ry)) {
         float px = s_mAX * rx + s_mBX;
         float py = s_mAY * ry + s_mBY;
-        if (px < 0) px = 0; if (px > BSP_LCD_H_RES) px = BSP_LCD_H_RES;
-        if (py < 0) py = 0; if (py > BSP_LCD_V_RES) py = BSP_LCD_V_RES;
+        if (px < 0) px = 0;
+        if (px > BSP_LCD_H_RES) px = BSP_LCD_H_RES;
+        if (py < 0) py = 0;
+        if (py > BSP_LCD_V_RES) py = BSP_LCD_V_RES;
         data->point.x = (int)px;
         data->point.y = (int)py;
         data->state = LV_INDEV_STATE_PRESSED;
