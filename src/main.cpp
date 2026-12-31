@@ -1,21 +1,19 @@
 /*
  * Anastasia — M5Stack Tab5 (ESP32-P4) launcher OS
- * Hardware foundation: M5GFX (display + touch + power) with LVGL on top.
+ * Hardware foundation: M5Unified (display + touch + power + RTC/IMU) with LVGL.
  *
- * Rendering matches the proven BiscuitManagerTab5 path: LVGL draws into a
- * full-screen M5Canvas (rgb565_nonswapped, PSRAM). Each refresh only the
- * changed region is pushed (clip-rect + pushSprite), so updates are cheap and
- * the loop stays free to poll touch fast.
- *
- * Touch: M5GFX's getTouch() doesn't map cleanly to the display frame at this
- * rotation, so a 3-point affine calibration (tap three crosshairs) is solved
- * once and saved to NVS. Hold the screen during boot to recalibrate.
+ * M5Unified is M5's full BSP. M5.begin() brings up the panel, touch, power
+ * rails (charger stays on) and the on-board RTC/IMU. Display + touch go through
+ * M5.Display (an M5GFX instance), so the proven-smooth render/touch path is
+ * unchanged from the M5GFX build: LVGL draws into a full-screen M5Canvas
+ * (rgb565_nonswapped, PSRAM), only the changed region is pushed each refresh,
+ * and touch comes from M5.Display.getTouch() with a saved 3-point affine fix.
  */
 #include <Arduino.h>
 #include <stdio.h>
 #include <math.h>
 #include <Preferences.h>
-#include <M5GFX.h>
+#include <M5Unified.h>
 #include <lvgl.h>
 #include "anastasia_ui.h"
 
@@ -26,8 +24,7 @@ static constexpr uint8_t ROTATION = 3;
 static constexpr int32_t SCR_W = 1280;
 static constexpr int32_t SCR_H = 720;
 
-static M5GFX      lcd;
-static M5Canvas   canvas(&lcd);
+static M5Canvas    canvas(&M5.Display);
 static Preferences prefs;
 
 /* Affine touch correction: sx = ax*rx + bx*ry + cx ; sy = ay*rx + by*ry + cy. */
@@ -52,11 +49,11 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
         if (area->y2 > du_y2) du_y2 = area->y2;
     }
     if (lv_display_flush_is_last(disp)) {
-        lcd.startWrite();
-        lcd.setClipRect(du_x1, du_y1, du_x2 - du_x1 + 1, du_y2 - du_y1 + 1);
+        M5.Display.startWrite();
+        M5.Display.setClipRect(du_x1, du_y1, du_x2 - du_x1 + 1, du_y2 - du_y1 + 1);
         canvas.pushSprite(0, 0);
-        lcd.clearClipRect();
-        lcd.endWrite();
+        M5.Display.clearClipRect();
+        M5.Display.endWrite();
         du_dirty = false;
     }
     lv_display_flush_ready(disp);
@@ -65,7 +62,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 /* --- Raw touch ----------------------------------------------------------- */
 static bool read_raw(int32_t *x, int32_t *y) {
     lgfx::touch_point_t p;
-    if (lcd.getTouch(&p, 1) > 0) { *x = p.x; *y = p.y; return true; }
+    if (M5.Display.getTouch(&p, 1) > 0) { *x = p.x; *y = p.y; return true; }
     return false;
 }
 
@@ -149,9 +146,7 @@ static void run_calibration(void) {
     }
 }
 
-/* Load saved calibration; recalibrate if none, or if the screen is held at boot. */
 static void setup_calibration(void) {
-    /* ~1s window: touch held now = recalibrate. */
     canvas.fillSprite(0x0000);
     canvas.setTextColor(0x8410);
     canvas.setTextSize(2);
@@ -191,9 +186,10 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data) {
 }
 
 void setup(void) {
-    lcd.init();                 /* panel + power rails (charger on) */
-    lcd.setRotation(ROTATION);
-    lcd.setBrightness(160);
+    auto cfg = M5.config();
+    M5.begin(cfg);              /* panel + touch + power (charger on) + RTC/IMU */
+    M5.Display.setRotation(ROTATION);
+    M5.Display.setBrightness(160);
 
     canvas.setPsram(true);
     canvas.setColorDepth(lgfx::rgb565_nonswapped);
@@ -212,7 +208,6 @@ void setup(void) {
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_cb);
-    /* Poll touch fast so taps aren't missed and press/release stay close. */
     lv_timer_set_period(lv_indev_get_read_timer(indev), 12);
 
     anastasia_build_ui();
