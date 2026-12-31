@@ -13,7 +13,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #include <Preferences.h>
+#include <WiFi.h>
 #include <M5Unified.h>
 #include <lvgl.h>
 #include "anastasia_ui.h"
@@ -232,6 +234,81 @@ extern "C" void anastasia_host_save_settings(int theme, int analog, int tz) {
     prefs.end();
 }
 
+/* --- Wi-Fi / NTP --------------------------------------------------------- *
+ * The connect + SNTP sync runs in a background task so it never blocks the UI.
+ * The task touches only the network (SDIO/C6), never the RTC/I2C directly: it
+ * hands the synced time to loop() via a flag, so all RTC access stays on one
+ * thread. WiFi.begin() only *uses* the C6 link — it never reflashes it — so a
+ * failure is a harmless timeout that falls back to the manual clock. */
+static volatile int  g_wifi_status  = 0;   /* 0 idle 1 connecting 2 connected 3 synced 4 failed */
+static volatile bool g_rtc_pending  = false;
+static anastasia_datetime_t g_rtc_pending_dt;
+
+static void wifi_task(void *arg) {
+    (void)arg;
+    g_wifi_status = 1;
+
+    char ssid[64] = {0}, pass[80] = {0};
+    int  tz = -5;
+    prefs.begin("anastasia", true);
+    prefs.getString("wifi_ssid", ssid, sizeof(ssid));
+    prefs.getString("wifi_pass", pass, sizeof(pass));
+    tz = prefs.getInt("tz", -5);
+    prefs.end();
+
+    if (ssid[0] == 0) { g_wifi_status = 4; vTaskDelete(NULL); return; }
+
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(ssid, pass);
+    uint32_t t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) vTaskDelay(pdMS_TO_TICKS(200));
+
+    if (WiFi.status() != WL_CONNECTED) {
+        g_wifi_status = 4;
+        WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
+        vTaskDelete(NULL); return;
+    }
+    g_wifi_status = 2;
+
+    configTime((long)tz * 3600, 0, "pool.ntp.org", "time.nist.gov");
+    time_t now = 0; t0 = millis();
+    while ((now = time(nullptr)) < 1700000000 && millis() - t0 < 12000) vTaskDelay(pdMS_TO_TICKS(200));
+
+    if (now >= 1700000000) {
+        struct tm lt; localtime_r(&now, &lt);
+        g_rtc_pending_dt.year    = lt.tm_year + 1900;
+        g_rtc_pending_dt.month   = lt.tm_mon + 1;
+        g_rtc_pending_dt.day     = lt.tm_mday;
+        g_rtc_pending_dt.weekday = lt.tm_wday;
+        g_rtc_pending_dt.hour    = lt.tm_hour;
+        g_rtc_pending_dt.minute  = lt.tm_min;
+        g_rtc_pending_dt.second  = lt.tm_sec;
+        g_rtc_pending = true;
+        g_wifi_status = 3;
+    }
+    /* Done: drop the radio so the C6 link goes idle. */
+    WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
+    vTaskDelete(NULL);
+}
+
+extern "C" void anastasia_host_wifi_save(const char *ssid, const char *pass) {
+    prefs.begin("anastasia", false);
+    prefs.putString("wifi_ssid", ssid ? ssid : "");
+    prefs.putString("wifi_pass", pass ? pass : "");
+    prefs.end();
+}
+extern "C" void anastasia_host_wifi_get_ssid(char *buf, int buflen) {
+    if (!buf || buflen <= 0) return;
+    prefs.begin("anastasia", true);
+    prefs.getString("wifi_ssid", buf, buflen);
+    prefs.end();
+}
+extern "C" void anastasia_host_wifi_connect(void) {
+    if (g_wifi_status == 1) return;   /* already connecting */
+    xTaskCreatePinnedToCore(wifi_task, "wifi", 12288, NULL, 1, NULL, 0);
+}
+extern "C" int anastasia_host_wifi_status(void) { return g_wifi_status; }
+
 /* Seed the RTC from the build time if it's never been set, so the clock ticks
  * from something plausible until the user sets it (Settings -> Set time). */
 static void seed_rtc_if_unset(void) {
@@ -274,9 +351,16 @@ void setup(void) {
     lv_timer_set_period(lv_indev_get_read_timer(indev), 12);
 
     anastasia_build_ui();
+
+    /* Auto-sync time on boot if Wi-Fi credentials are saved. */
+    char ssid[64] = {0};
+    anastasia_host_wifi_get_ssid(ssid, sizeof(ssid));
+    if (ssid[0]) anastasia_host_wifi_connect();
 }
 
 void loop(void) {
+    /* Apply a time synced by the Wi-Fi task on this (single) RTC-owning thread. */
+    if (g_rtc_pending) { g_rtc_pending = false; anastasia_host_set_time(&g_rtc_pending_dt); }
     lv_timer_handler();
     delay(4);
 }

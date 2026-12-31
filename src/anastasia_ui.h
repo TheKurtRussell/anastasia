@@ -43,6 +43,20 @@ void anastasia_host_load_settings(int *theme_idx, int *analog, int *tz_offset);
 /* Persist settings. */
 void anastasia_host_save_settings(int theme_idx, int analog, int tz_offset);
 
+/* --- Wi-Fi / NTP (firmware: C6 over SDIO; simulator: stubs) --------------- */
+
+/* Save Wi-Fi credentials (NVS). */
+void anastasia_host_wifi_save(const char *ssid, const char *pass);
+
+/* Copy the saved SSID into buf (empty string if none). */
+void anastasia_host_wifi_get_ssid(char *buf, int buflen);
+
+/* Start a background connect + SNTP sync that writes the RTC. Non-blocking. */
+void anastasia_host_wifi_connect(void);
+
+/* 0=idle 1=connecting 2=connected 3=synced 4=failed. */
+int anastasia_host_wifi_status(void);
+
 /* --- UI entry points ----------------------------------------------------- */
 
 /* Build the whole UI on the active LVGL screen. Call once, with the LVGL

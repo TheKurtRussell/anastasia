@@ -42,11 +42,13 @@ static lv_obj_t *s_analog_face;
 static lv_obj_t *s_hand_h, *s_hand_m, *s_hand_s;
 static lv_point_precise_t s_pts_h[2], s_pts_m[2], s_pts_s[2];
 static lv_obj_t *s_roll_h, *s_roll_m;
+static lv_obj_t *s_wifi_ssid_ta, *s_wifi_pass_ta, *s_wifi_status_lbl;
 
 static void show_home(void);
 static void show_clock(void);
 static void show_settings(void);
 static void show_set_time(void);
+static void show_wifi(void);
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
 
@@ -123,6 +125,7 @@ static void clear_content(void)
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
     s_roll_h = s_roll_m = NULL;
+    s_wifi_ssid_ta = s_wifi_pass_ta = s_wifi_status_lbl = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
 
@@ -130,6 +133,7 @@ static void nav_home_cb(lv_event_t *e)     { (void)e; show_home(); }
 static void nav_clock_cb(lv_event_t *e)    { (void)e; show_clock(); }
 static void nav_settings_cb(lv_event_t *e) { (void)e; show_settings(); }
 static void nav_set_time_cb(lv_event_t *e) { (void)e; show_set_time(); }
+static void nav_wifi_cb(lv_event_t *e)     { (void)e; show_wifi(); }
 
 static void home_tile(lv_obj_t *grid, const char *label, const char *sym,
                       bool accent, lv_event_cb_t cb)
@@ -327,6 +331,14 @@ static void show_settings(void)
     lv_obj_set_ext_click_area(setbtn, 16);
     lv_obj_add_event_cb(setbtn, nav_set_time_cb, LV_EVENT_CLICKED, NULL);
     text(setbtn, "Set", 0x06231B, NULL);
+
+    lv_obj_t *r5 = settings_row(list, "Wi-Fi (auto time)");
+    lv_obj_t *wifibtn = lv_button_create(r5);
+    lv_obj_set_style_bg_color(wifibtn, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_border_width(wifibtn, 0, LV_PART_MAIN);
+    lv_obj_set_ext_click_area(wifibtn, 16);
+    lv_obj_add_event_cb(wifibtn, nav_wifi_cb, LV_EVENT_CLICKED, NULL);
+    text(wifibtn, "Setup", 0x06231B, NULL);
 }
 
 /* ----------------------------------------------------------------------------
@@ -396,6 +408,77 @@ static void show_set_time(void)
 }
 
 /* ----------------------------------------------------------------------------
+ * Wi-Fi setup (credentials -> NVS; host connects + SNTP-syncs the RTC)
+ * -------------------------------------------------------------------------- */
+static void wifi_focus_cb(lv_event_t *e)
+{
+    lv_keyboard_set_textarea((lv_obj_t *)lv_event_get_user_data(e), lv_event_get_target(e));
+}
+
+static void wifi_connect_cb(lv_event_t *e)
+{
+    (void)e;
+    anastasia_host_wifi_save(lv_textarea_get_text(s_wifi_ssid_ta),
+                             lv_textarea_get_text(s_wifi_pass_ta));
+    anastasia_host_wifi_connect();
+}
+
+static void show_wifi(void)
+{
+    clear_content();
+    back_button(s_content);
+
+    lv_obj_t *kb = lv_keyboard_create(s_content);
+    lv_obj_set_size(kb, LV_PCT(100), 300);
+    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+    lv_obj_t *col = lv_obj_create(s_content);
+    lv_obj_remove_style_all(col);
+    lv_obj_set_size(col, 620, LV_SIZE_CONTENT);
+    lv_obj_align(col, LV_ALIGN_TOP_MID, 0, 46);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_gap(col, 10, LV_PART_MAIN);
+    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+
+    text(col, "Wi-Fi", theme()->text, &lv_font_montserrat_28);
+
+    s_wifi_ssid_ta = lv_textarea_create(col);
+    lv_textarea_set_one_line(s_wifi_ssid_ta, true);
+    lv_textarea_set_placeholder_text(s_wifi_ssid_ta, "Network name (SSID)");
+    lv_obj_set_width(s_wifi_ssid_ta, LV_PCT(100));
+    char ssid[64]; anastasia_host_wifi_get_ssid(ssid, sizeof(ssid));
+    if (ssid[0]) lv_textarea_set_text(s_wifi_ssid_ta, ssid);
+    lv_obj_add_event_cb(s_wifi_ssid_ta, wifi_focus_cb, LV_EVENT_FOCUSED, kb);
+    lv_obj_add_event_cb(s_wifi_ssid_ta, wifi_focus_cb, LV_EVENT_CLICKED, kb);
+
+    s_wifi_pass_ta = lv_textarea_create(col);
+    lv_textarea_set_one_line(s_wifi_pass_ta, true);
+    lv_textarea_set_password_mode(s_wifi_pass_ta, true);
+    lv_textarea_set_placeholder_text(s_wifi_pass_ta, "Password");
+    lv_obj_set_width(s_wifi_pass_ta, LV_PCT(100));
+    lv_obj_add_event_cb(s_wifi_pass_ta, wifi_focus_cb, LV_EVENT_FOCUSED, kb);
+    lv_obj_add_event_cb(s_wifi_pass_ta, wifi_focus_cb, LV_EVENT_CLICKED, kb);
+
+    lv_obj_t *row = lv_obj_create(col);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_wifi_status_lbl = text(row, "", theme()->muted, NULL);
+
+    lv_obj_t *conn = lv_button_create(row);
+    lv_obj_set_style_bg_color(conn, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_border_width(conn, 0, LV_PART_MAIN);
+    lv_obj_set_ext_click_area(conn, 16);
+    lv_obj_add_event_cb(conn, wifi_connect_cb, LV_EVENT_CLICKED, NULL);
+    text(conn, "Connect & sync", 0x06231B, NULL);
+
+    lv_keyboard_set_textarea(kb, s_wifi_ssid_ta);
+}
+
+/* ----------------------------------------------------------------------------
  * 1 Hz tick
  * -------------------------------------------------------------------------- */
 static void tick_cb(lv_timer_t *t)
@@ -416,6 +499,14 @@ static void tick_cb(lv_timer_t *t)
         char buf[16];
         snprintf(buf, sizeof(buf), "%d:%02d:%02d", hour12(dt.hour), dt.minute, dt.second);
         lv_label_set_text(s_digital, buf);
+    }
+    if (s_wifi_status_lbl) {
+        static const char *ST[] = { "Not connected", "Connecting\xE2\x80\xA6",
+                                    "Connected, syncing\xE2\x80\xA6", "Time synced",
+                                    "Failed \xE2\x80\x94 check password / C6 Wi-Fi" };
+        int st = anastasia_host_wifi_status();
+        if (st < 0 || st > 4) st = 0;
+        lv_label_set_text(s_wifi_status_lbl, ST[st]);
     }
     analog_tick();
 }
@@ -457,5 +548,6 @@ void anastasia_sim_goto(int which)
     if (which == 1)      show_clock();
     else if (which == 2) show_settings();
     else if (which == 3) show_set_time();
+    else if (which == 4) show_wifi();
     else                 show_home();
 }

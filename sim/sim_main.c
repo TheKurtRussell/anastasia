@@ -22,6 +22,10 @@ bool anastasia_host_now(anastasia_datetime_t *out) { (void)out; return false; }
 void anastasia_host_set_time(const anastasia_datetime_t *t) { (void)t; }
 void anastasia_host_load_settings(int *a, int *b, int *c) { (void)a; (void)b; (void)c; }
 void anastasia_host_save_settings(int a, int b, int c) { (void)a; (void)b; (void)c; }
+void anastasia_host_wifi_save(const char *s, const char *p) { (void)s; (void)p; }
+void anastasia_host_wifi_get_ssid(char *b, int n) { if (n > 0) b[0] = 0; }
+void anastasia_host_wifi_connect(void) {}
+int anastasia_host_wifi_status(void) { return 0; }
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
@@ -75,6 +79,7 @@ int main(int argc, char **argv)
     if (strcmp(which, "clock") == 0)         anastasia_sim_goto(1);
     else if (strcmp(which, "settings") == 0) anastasia_sim_goto(2);
     else if (strcmp(which, "settime") == 0)  anastasia_sim_goto(3);
+    else if (strcmp(which, "wifi") == 0)     anastasia_sim_goto(4);
     pump(30);
     lv_refr_now(d);
     (void)tap;
