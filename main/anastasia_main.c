@@ -51,6 +51,18 @@ static void touch_setup(lv_display_t *disp)
         if (dd) s_touch = *(esp_lcd_touch_handle_t *)dd;
         lv_indev_enable(bsp_iv, false);                  /* stop the BSP's indev */
     }
+
+    /* WAKE THE GT911. The official BSP builds the touch handle with
+     * int_gpio_num = GPIO_NUM_NC, which makes esp_lcd_touch_exit_sleep() a
+     * no-op -- so the controller sits in low-power sleep and reports touches
+     * slowly and intermittently (the "delay + cooldown" we kept chasing).
+     * M5's factory firmware sets the real INT pin (GPIO23) and calls
+     * exit_sleep; replicate that on the existing handle. */
+    if (s_touch) {
+        s_touch->config.int_gpio_num = BSP_LCD_TOUCH_INT;   /* GPIO_NUM_23 */
+        esp_err_t wr = esp_lcd_touch_exit_sleep(s_touch);
+        ESP_LOGI(TAG, "GT911 exit_sleep: %s", esp_err_to_name(wr));
+    }
     lv_indev_t *iv = lv_indev_create();
     lv_indev_set_type(iv, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(iv, touch_read_cb);
