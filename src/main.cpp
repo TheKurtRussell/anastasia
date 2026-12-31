@@ -225,13 +225,26 @@ extern "C" void anastasia_host_save_settings(int theme, int analog, int tz) {
 }
 
 /* --- Device metrics for the dashboard app --------------------------------- */
+/* The internal SoC temperature sensor read is the one slow call in sysinfo
+ * (it was stalling the dashboard's 1 Hz refresh and the back-tap). It isn't on
+ * the I2C bus, so we sample it in a tiny background task with no risk of bus
+ * contention with touch/RTC, and the UI just reads the cached value. */
+static volatile float g_temp_c = 0.0f;
+static void temp_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        g_temp_c = temperatureRead();
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+
 extern "C" void anastasia_host_sysinfo(anastasia_sysinfo_t *o) {
     if (!o) return;
     o->batt_pct     = M5.Power.getBatteryLevel();
     o->batt_volt    = M5.Power.getBatteryVoltage() / 1000.0f;
     o->batt_curr_ma = M5.Power.getBatteryCurrent();
     o->charging     = M5.Power.isCharging();
-    o->temp_c       = temperatureRead();
+    o->temp_c       = g_temp_c;          /* sampled off-thread; never blocks UI */
     o->heap_free    = ESP.getFreeHeap();
     o->heap_total   = ESP.getHeapSize();
     o->psram_free   = ESP.getFreePsram();
@@ -447,8 +460,9 @@ void setup(void) {
     g_rotlock  = prefs.getBool("rotlock", false);
     prefs.end();
     seed_rtc_if_unset();
-    (void)temperatureRead();   /* warm up the temp sensor so the dashboard's
-                                  first read doesn't stall the UI */
+    g_temp_c = temperatureRead();   /* install + seed the sensor on the main
+                                       thread, then sample it off-thread */
+    xTaskCreatePinnedToCore(temp_task, "temp", 4096, NULL, 1, NULL, 0);
 
     canvas.setPsram(true);
     canvas.setColorDepth(lgfx::rgb565_nonswapped);
