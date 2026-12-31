@@ -66,13 +66,18 @@ static void show_settings(void);
 static void show_touchcal(void);
 static void show_touchdiag(void);
 static void show_touchcapture(void);
-static void cal_pressing_cb(lv_event_t *e);
 
 /* Touch calibration (orientation). Raw panel coords are accurate; what can be
  * wrong is how they map onto the rotated display, i.e. swap_xy / mirror_x /
  * mirror_y on the touch controller. Found interactively, persisted to NVS. */
 static esp_lcd_touch_handle_t s_touch = NULL;
-static bool s_tc_swap = false, s_tc_mx = false, s_tc_my = false;
+static lv_indev_t *s_my_indev = NULL;
+/* Per-axis touch transform: panel_x = AX*rawx + BX, panel_y = AY*rawy + BY.
+ * LVGL's 90-degree rotation then maps panel coords onto the landscape screen.
+ * Defaults measured from the Tab5 panel with the capture tool (raw spans
+ * x~56..664, y~56..1209 instead of the configured 0..720 / 0..1280). */
+static float s_mAX = 1.2162f, s_mBX = -82.7f;
+static float s_mAY = 1.1155f, s_mBY = -68.0f;
 static lv_obj_t *s_cal_dot = NULL;      /* live touch indicator (on s_root)   */
 static lv_obj_t *s_cal_readout = NULL;  /* live x/y + result label             */
 static lv_obj_t *s_cal_cross = NULL;    /* tap-target marker (on s_root)       */
@@ -88,8 +93,8 @@ static lv_obj_t *s_cap_sub = NULL;      /* capture countdown / instructions     
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
 
 /* Pull the esp_lcd_touch handle out of the BSP's LVGL input device so we can
- * adjust its orientation at runtime. The handle is the first member of the
- * port's touch context (esp_lvgl_port >= 2.9). */
+ * read raw coordinates ourselves. The handle is the first member of the port's
+ * touch context (esp_lvgl_port >= 2.9). */
 static void touch_handle_init(void)
 {
     lv_indev_t *indev = bsp_display_get_input_dev();
@@ -99,21 +104,57 @@ static void touch_handle_init(void)
     }
 }
 
-static void touch_apply(void)
+/* Read the raw controller point and read it with esp_lcd_touch. Returns false
+ * when nothing is touched. Raw = native panel coords (no swap/mirror set). */
+static bool touch_read_raw(int *rx, int *ry)
 {
-    if (!s_touch) return;
-    esp_lcd_touch_set_swap_xy(s_touch, s_tc_swap);
-    esp_lcd_touch_set_mirror_x(s_touch, s_tc_mx);
-    esp_lcd_touch_set_mirror_y(s_touch, s_tc_my);
+    if (!s_touch) return false;
+    uint16_t xs[1]={0}, ys[1]={0}, ss[1]={0}; uint8_t cnt=0;
+    esp_lcd_touch_read_data(s_touch);
+    if (esp_lcd_touch_get_coordinates(s_touch, xs, ys, ss, &cnt, 1) && cnt>0) {
+        *rx = xs[0]; *ry = ys[0];
+        return true;
+    }
+    return false;
+}
+
+/* Our own LVGL input device: rescale raw -> full panel range, then LVGL's
+ * display rotation maps panel coords to the landscape screen. */
+static void my_touch_read(lv_indev_t *drv, lv_indev_data_t *data)
+{
+    (void)drv;
+    int rx, ry;
+    if (touch_read_raw(&rx, &ry)) {
+        float px = s_mAX * rx + s_mBX;
+        float py = s_mAY * ry + s_mBY;
+        if (px < 0) px = 0; if (px > BSP_LCD_H_RES) px = BSP_LCD_H_RES;
+        if (py < 0) py = 0; if (py > BSP_LCD_V_RES) py = BSP_LCD_V_RES;
+        data->point.x = (int)px;
+        data->point.y = (int)py;
+        data->state = LV_INDEV_STATE_PRESSED;
+    } else {
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
+}
+
+/* Replace the BSP touch indev with ours (so our rescale is in effect). */
+static void touch_install(lv_display_t *disp)
+{
+    lv_indev_t *bsp_iv = bsp_display_get_input_dev();
+    if (bsp_iv) lv_indev_enable(bsp_iv, false);
+    s_my_indev = lv_indev_create();
+    lv_indev_set_type(s_my_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_my_indev, my_touch_read);
+    lv_indev_set_display(s_my_indev, disp);
 }
 
 static void cal_load(void)
 {
     nvs_handle_t h;
     if (nvs_open("anastasia", NVS_READONLY, &h) == ESP_OK) {
-        uint8_t v = 0;
-        if (nvs_get_u8(h, "touchcal", &v) == ESP_OK) {
-            s_tc_swap = v & 1; s_tc_mx = v & 2; s_tc_my = v & 4;
+        float m[4]; size_t sz = sizeof(m);
+        if (nvs_get_blob(h, "touchM", m, &sz) == ESP_OK && sz == sizeof(m)) {
+            s_mAX = m[0]; s_mBX = m[1]; s_mAY = m[2]; s_mBY = m[3];
         }
         nvs_close(h);
     }
@@ -123,8 +164,8 @@ static void cal_save(void)
 {
     nvs_handle_t h;
     if (nvs_open("anastasia", NVS_READWRITE, &h) == ESP_OK) {
-        uint8_t v = (s_tc_swap ? 1 : 0) | (s_tc_mx ? 2 : 0) | (s_tc_my ? 4 : 0);
-        nvs_set_u8(h, "touchcal", v);
+        float m[4] = { s_mAX, s_mBX, s_mAY, s_mBY };
+        nvs_set_blob(h, "touchM", m, sizeof(m));
         nvs_commit(h);
         nvs_close(h);
     }
@@ -189,9 +230,7 @@ static void clear_content(void)
 {
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
-    /* Tear down calibration overlays (they live on s_root, not s_content) and
-     * the pressing handler so nothing leaks to other screens. */
-    if (s_content) lv_obj_remove_event_cb(s_content, cal_pressing_cb);
+    /* Tear down calibration overlays (they live on s_root, not s_content). */
     if (s_cal_dot)    { lv_obj_delete(s_cal_dot);    s_cal_dot = NULL; }
     if (s_cal_cross)  { lv_obj_delete(s_cal_cross);  s_cal_cross = NULL; }
     if (s_cal_prompt) { lv_obj_delete(s_cal_prompt); s_cal_prompt = NULL; }
@@ -425,69 +464,54 @@ static void show_touchcal(void);     /* fwd: Redo restarts calibration        */
 static void show_home(void);
 
 /* Least-squares fit of  out = a*x + b*y + c  over n points (n>=3). */
-static void cal_fit_axis(const float *x, const float *y, const float *out, int n,
-                         float *a, float *b, float *c)
-{
-    double Sxx=0,Sxy=0,Sx=0,Syy=0,Sy=0,S1=0,Sxo=0,Syo=0,So=0;
-    for (int i=0;i<n;i++){
-        double X=x[i],Y=y[i],O=out[i];
-        Sxx+=X*X; Sxy+=X*Y; Sx+=X; Syy+=Y*Y; Sy+=Y; S1+=1; Sxo+=X*O; Syo+=Y*O; So+=O;
-    }
-    double M[3][4]={{Sxx,Sxy,Sx,Sxo},{Sxy,Syy,Sy,Syo},{Sx,Sy,S1,So}};
-    for (int col=0;col<3;col++){
-        int piv=col;
-        for (int r=col+1;r<3;r++) if (fabs(M[r][col])>fabs(M[piv][col])) piv=r;
-        for (int k=0;k<4;k++){ double t=M[col][k]; M[col][k]=M[piv][k]; M[piv][k]=t; }
-        double d = M[col][col]; if (fabs(d)<1e-9) d = (d<0?-1e-9:1e-9);
-        for (int k=0;k<4;k++) M[col][k]/=d;
-        for (int r=0;r<3;r++){ if (r==col) continue; double f=M[r][col];
-            for (int k=0;k<4;k++) M[r][k]-=f*M[col][k]; }
-    }
-    *a=(float)M[0][3]; *b=(float)M[1][3]; *c=(float)M[2][3];
-}
-
-/* From the captured (raw -> reported) pairs, fit LVGL's rotation transform L,
- * then pick the mirror_x/mirror_y that makes L(mirror(raw)) land on the targets.
- * swap_xy stays off: LVGL already does the 90-degree axis swap, so the residual
- * is only a per-axis flip (the clockwise/counter-clockwise direction mismatch). */
+/* Compute the per-axis rescale from the four captured corners. rawx varies
+ * from top to bottom of the screen (-> panel X -> LVGL maps to screen Y);
+ * rawy varies left to right (-> panel Y -> screen X). We stretch each raw
+ * axis to the full panel range so LVGL's rotation lands taps correctly. */
 static void cal_compute(void)
 {
-    float rx[CAL_N],ry[CAL_N],Rx[CAL_N],Ry[CAL_N];
-    for (int i=0;i<CAL_N;i++){ rx[i]=s_cal_raw[i][0]; ry[i]=s_cal_raw[i][1];
-                              Rx[i]=s_cal_rep[i][0]; Ry[i]=s_cal_rep[i][1]; }
-    float ax,bx,cx, ay,by,cy;
-    cal_fit_axis(rx,ry,Rx,CAL_N,&ax,&bx,&cx);   /* L: raw -> reported_x */
-    cal_fit_axis(rx,ry,Ry,CAL_N,&ay,&by,&cy);   /* L: raw -> reported_y */
+    float TLx=s_cal_raw[0][0], TLy=s_cal_raw[0][1];
+    float TRx=s_cal_raw[1][0], TRy=s_cal_raw[1][1];
+    float BRx=s_cal_raw[2][0], BRy=s_cal_raw[2][1];
+    float BLx=s_cal_raw[3][0], BLy=s_cal_raw[3][1];
 
-    int bestc=0; double best=1e30;
-    for (int c=0;c<4;c++){
-        bool mx=c&1, my=c&2; double err=0;
-        for (int i=0;i<CAL_N;i++){
-            float mrx = mx ? (CAL_PANEL_W - rx[i]) : rx[i];
-            float mry = my ? (CAL_PANEL_H - ry[i]) : ry[i];
-            float pX = ax*mrx + bx*mry + cx;
-            float pY = ay*mrx + by*mry + cy;
-            double dx=pX-s_cal_tgt[i][0], dy=pY-s_cal_tgt[i][1];
-            err += dx*dx + dy*dy;
-        }
-        if (err<best){ best=err; bestc=c; }
+    float rawx_top  = (TLx + TRx) * 0.5f;
+    float rawx_bot  = (BLx + BRx) * 0.5f;
+    float rawy_left = (TLy + BLy) * 0.5f;
+    float rawy_right= (TRy + BRy) * 0.5f;
+    if (fabsf(rawx_bot - rawx_top)   < 1.0f) rawx_bot  = rawx_top  + 1.0f;
+    if (fabsf(rawy_left - rawy_right) < 1.0f) rawy_left = rawy_right + 1.0f;
+
+    s_mAX = (float)BSP_LCD_H_RES / (rawx_bot - rawx_top);
+    s_mBX = -s_mAX * rawx_top;
+    s_mAY = (float)BSP_LCD_V_RES / (rawy_left - rawy_right);
+    s_mBY = -s_mAY * rawy_right;
+
+    /* Residual: push each corner's raw through the full pipeline and compare. */
+    int HRES = lv_display_get_horizontal_resolution(lv_display_get_default());
+    double err = 0;
+    for (int i=0;i<CAL_N;i++){
+        float px = s_mAX*s_cal_raw[i][0] + s_mBX;
+        float py = s_mAY*s_cal_raw[i][1] + s_mBY;
+        double sx = HRES - py, sy = px;
+        double dx = sx - s_cal_tgt[i][0], dy = sy - s_cal_tgt[i][1];
+        err += dx*dx + dy*dy;
     }
-    s_cal_resid = sqrt(best / CAL_N);   /* RMS pixel error of the winning combo */
-    s_tc_swap=false; s_tc_mx=(bestc&1); s_tc_my=(bestc&2);
-    touch_apply();
+    s_cal_resid = sqrt(err / CAL_N);
     cal_save();
 }
 
-/* Verify screen: live dot follows the finger so the fix can be confirmed. */
-static void cal_pressing_cb(lv_event_t *e)
+/* Verify/diagnostic live dot: follows the (corrected) touch via a timer, so it
+ * works everywhere (not blocked by widgets under an event handler). */
+static void live_dot_timer_cb(lv_timer_t *t)
 {
-    (void)e;
-    if (!s_cal_dot) return;
-    lv_indev_t *indev = lv_indev_active();
-    if (!indev) return;
-    lv_point_t p; lv_indev_get_point(indev, &p);
-    lv_obj_set_pos(s_cal_dot, p.x - 14, p.y - 14);
-    lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
+    (void)t;
+    if (!s_cal_dot || !s_my_indev) return;
+    if (lv_indev_get_state(s_my_indev) == LV_INDEV_STATE_PRESSED) {
+        lv_point_t p; lv_indev_get_point(s_my_indev, &p);
+        lv_obj_set_pos(s_cal_dot, p.x - 14, p.y - 14);
+        lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void cal_redo_cb(lv_event_t *e)  { (void)e; show_touchcal(); }
@@ -508,12 +532,10 @@ static void show_verify(void)
     lv_obj_clear_flag(list, LV_OBJ_FLAG_SCROLLABLE);
 
     char msg[96];
-    if (s_cal_resid < 40.0) {
-        snprintf(msg, sizeof(msg), "Calibrated  (flipX %s, flipY %s)",
-                 s_tc_mx?"on":"off", s_tc_my?"on":"off");
-    } else {
-        snprintf(msg, sizeof(msg), "Rough fit (%d px) - Redo, aim carefully", (int)s_cal_resid);
-    }
+    if (s_cal_resid < 40.0)
+        snprintf(msg, sizeof(msg), "Calibrated  (residual %d px)", (int)s_cal_resid);
+    else
+        snprintf(msg, sizeof(msg), "Rough fit (%d px) - Recalibrate, aim carefully", (int)s_cal_resid);
     s_cal_readout = text(list, msg, theme()->text, NULL);
     text(list, "Touch around to check the dot tracks your finger.", theme()->muted, NULL);
 
@@ -541,7 +563,7 @@ static void show_verify(void)
     lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_add_flag(s_cal_dot, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_cal_dot, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(s_content, cal_pressing_cb, LV_EVENT_PRESSING, NULL);
+    s_diag_timer = lv_timer_create(live_dot_timer_cb, 40, NULL);
 }
 
 static void cal_place_crosshair(void)
@@ -583,7 +605,6 @@ static void show_touchcal(void)
     clear_content();
 
     /* Capture with identity orientation so raw + reported readings are clean. */
-    s_tc_swap=false; s_tc_mx=false; s_tc_my=false; touch_apply();
     s_cal_step = 0;
 
     int W = lv_display_get_horizontal_resolution(lv_display_get_default());
@@ -634,7 +655,7 @@ static void diag_timer_cb(lv_timer_t *t)
     bool down = esp_lcd_touch_get_coordinates(s_touch, xs, ys, st, &cnt, 1) && cnt>0;
 
     lv_point_t p = {0,0};
-    lv_indev_t *iv = bsp_display_get_input_dev();
+    lv_indev_t *iv = s_my_indev;
     if (iv) lv_indev_get_point(iv, &p);
 
     if (down) {
@@ -669,7 +690,6 @@ static void show_touchdiag(void)
     clear_content();
 
     /* Identity orientation so RAW shows the panel's native report. */
-    s_tc_swap=false; s_tc_mx=false; s_tc_my=false; touch_apply();
     s_rxmin=99999; s_rxmax=-99999; s_rymin=99999; s_rymax=-99999;
 
     s_diag_lbl = lv_label_create(s_content);
@@ -726,7 +746,7 @@ static void capture_timer_cb(lv_timer_t *t)
     esp_lcd_touch_read_data(s_touch);
     bool down = esp_lcd_touch_get_coordinates(s_touch, xs, ys, ss, &cnt, 1) && cnt>0;
     lv_point_t p = {0,0};
-    lv_indev_t *iv = bsp_display_get_input_dev();
+    lv_indev_t *iv = s_my_indev;
     if (iv) lv_indev_get_point(iv, &p);
 
     if (s_cap_step < CAP_STEPS && down) {
@@ -760,7 +780,6 @@ static void cap_live_cb(lv_event_t *e) { (void)e; show_touchdiag(); }
 static void show_touchcapture(void)
 {
     clear_content();
-    s_tc_swap=false; s_tc_mx=false; s_tc_my=false; touch_apply();
     s_cap_step = 0; s_cap_tick = 0;
 
     printf("\n=== ANASTASIA TOUCH CAPTURE ===\n");
@@ -891,13 +910,13 @@ void app_main(void)
     bsp_display_rotate(disp, LV_DISPLAY_ROTATION_90);
     bsp_display_backlight_on();
 
-    /* Touch orientation: grab the controller handle, load the saved
-     * calibration and apply it before the UI goes up. Tunable in Touch setup. */
+    /* Touch: grab the controller handle, load the saved rescale calibration,
+     * and install our own input device that corrects the panel's coordinate
+     * range. Tunable via Home -> Touch. */
+    bsp_display_lock(0);
     touch_handle_init();
     cal_load();
-    touch_apply();
-
-    bsp_display_lock(0);
+    touch_install(disp);
     build_ui();
     bsp_display_unlock();
 
