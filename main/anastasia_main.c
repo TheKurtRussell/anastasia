@@ -428,7 +428,9 @@ void app_main(void)
      * edge). The panel is portrait-native 720x1280; LVGL rotation 90 gives
      * 1280x720 and maps the stock BSP touch through the same rotation. */
     if (bsp_display_lock(1000)) {
-        lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_90);
+        /* DIAGNOSTIC: 270 = Honeycomb's proven-good rotation (battery left).
+         * Testing whether touch is accurate/responsive here vs at 90. */
+        lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_270);
 
         /* Force the touch input to POLLED mode and poll it fast (~80Hz). The
          * Tab5 touch controller may be registered in interrupt (EVENT) mode; if
