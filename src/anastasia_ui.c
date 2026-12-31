@@ -42,7 +42,9 @@ static lv_obj_t *s_analog_face;
 static lv_obj_t *s_hand_h, *s_hand_m, *s_hand_s;
 static lv_point_precise_t s_pts_h[2], s_pts_m[2], s_pts_s[2];
 static lv_obj_t *s_roll_h, *s_roll_m;
-static lv_obj_t *s_wifi_ssid_ta, *s_wifi_pass_ta, *s_wifi_status_lbl;
+static lv_obj_t *s_wifi_pass_ta, *s_wifi_status_lbl, *s_wifi_detail_lbl, *s_wifi_list, *s_wifi_scan_lbl;
+static char s_wifi_sel_ssid[33];
+static bool s_wifi_filled;
 
 static void show_home(void);
 static void show_clock(void);
@@ -125,7 +127,8 @@ static void clear_content(void)
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
     s_roll_h = s_roll_m = NULL;
-    s_wifi_ssid_ta = s_wifi_pass_ta = s_wifi_status_lbl = NULL;
+    s_wifi_pass_ta = s_wifi_status_lbl = s_wifi_detail_lbl = NULL;
+    s_wifi_list = s_wifi_scan_lbl = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
 
@@ -408,7 +411,7 @@ static void show_set_time(void)
 }
 
 /* ----------------------------------------------------------------------------
- * Wi-Fi setup (credentials -> NVS; host connects + SNTP-syncs the RTC)
+ * Wi-Fi: scan -> pick a network -> enter password -> connect + SNTP sync
  * -------------------------------------------------------------------------- */
 static void wifi_focus_cb(lv_event_t *e)
 {
@@ -418,15 +421,24 @@ static void wifi_focus_cb(lv_event_t *e)
 static void wifi_connect_cb(lv_event_t *e)
 {
     (void)e;
-    anastasia_host_wifi_save(lv_textarea_get_text(s_wifi_ssid_ta),
-                             lv_textarea_get_text(s_wifi_pass_ta));
+    anastasia_host_wifi_save(s_wifi_sel_ssid, lv_textarea_get_text(s_wifi_pass_ta));
     anastasia_host_wifi_connect();
 }
 
-static void show_wifi(void)
+/* Password entry for the chosen network. */
+static void wifi_show_password(const char *ssid)
 {
     clear_content();
-    back_button(s_content);
+    strncpy(s_wifi_sel_ssid, ssid, sizeof(s_wifi_sel_ssid) - 1);
+    s_wifi_sel_ssid[sizeof(s_wifi_sel_ssid) - 1] = 0;
+
+    lv_obj_t *back = lv_button_create(s_content);
+    lv_obj_set_style_bg_color(back, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_border_width(back, 0, LV_PART_MAIN);
+    lv_obj_align(back, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_set_ext_click_area(back, 20);
+    lv_obj_add_event_cb(back, nav_wifi_cb, LV_EVENT_CLICKED, NULL);   /* back to list */
+    text(back, LV_SYMBOL_LEFT "  Networks", theme()->text, NULL);
 
     lv_obj_t *kb = lv_keyboard_create(s_content);
     lv_obj_set_size(kb, LV_PCT(100), 300);
@@ -440,16 +452,7 @@ static void show_wifi(void)
     lv_obj_set_style_pad_gap(col, 10, LV_PART_MAIN);
     lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
 
-    text(col, "Wi-Fi", theme()->text, &lv_font_montserrat_28);
-
-    s_wifi_ssid_ta = lv_textarea_create(col);
-    lv_textarea_set_one_line(s_wifi_ssid_ta, true);
-    lv_textarea_set_placeholder_text(s_wifi_ssid_ta, "Network name (SSID)");
-    lv_obj_set_width(s_wifi_ssid_ta, LV_PCT(100));
-    char ssid[64]; anastasia_host_wifi_get_ssid(ssid, sizeof(ssid));
-    if (ssid[0]) lv_textarea_set_text(s_wifi_ssid_ta, ssid);
-    lv_obj_add_event_cb(s_wifi_ssid_ta, wifi_focus_cb, LV_EVENT_FOCUSED, kb);
-    lv_obj_add_event_cb(s_wifi_ssid_ta, wifi_focus_cb, LV_EVENT_CLICKED, kb);
+    text(col, s_wifi_sel_ssid, theme()->text, &lv_font_montserrat_28);
 
     s_wifi_pass_ta = lv_textarea_create(col);
     lv_textarea_set_one_line(s_wifi_pass_ta, true);
@@ -475,7 +478,69 @@ static void show_wifi(void)
     lv_obj_add_event_cb(conn, wifi_connect_cb, LV_EVENT_CLICKED, NULL);
     text(conn, "Connect & sync", 0x06231B, NULL);
 
-    lv_keyboard_set_textarea(kb, s_wifi_ssid_ta);
+    s_wifi_detail_lbl = text(col, "", theme()->muted, NULL);
+
+    lv_keyboard_set_textarea(kb, s_wifi_pass_ta);
+}
+
+static void wifi_pick_cb(lv_event_t *e)
+{
+    const char *ssid = lv_list_get_button_text(s_wifi_list, lv_event_get_target(e));
+    if (ssid && ssid[0]) wifi_show_password(ssid);
+}
+
+/* Fill the list from a finished scan (called once from the tick). */
+static void wifi_fill_list(void)
+{
+    if (!s_wifi_list) return;
+    lv_obj_clean(s_wifi_list);
+    int n = anastasia_host_wifi_scan_count();
+    for (int i = 0; i < n; i++) {
+        char s[33]; anastasia_host_wifi_scan_get(i, s, sizeof(s));
+        lv_obj_t *b = lv_list_add_button(s_wifi_list, LV_SYMBOL_WIFI, s);
+        lv_obj_add_event_cb(b, wifi_pick_cb, LV_EVENT_CLICKED, NULL);
+    }
+    if (n == 0)
+        lv_list_add_text(s_wifi_list, "No networks found \xE2\x80\x94 the C6 Wi-Fi firmware may need restoring");
+}
+
+static void wifi_rescan_cb(lv_event_t *e)
+{
+    (void)e;
+    s_wifi_filled = false;
+    if (s_wifi_list) lv_obj_clean(s_wifi_list);
+    anastasia_host_wifi_scan();
+}
+
+static void show_wifi(void)
+{
+    clear_content();
+    back_button(s_content);
+
+    lv_obj_t *top = lv_obj_create(s_content);
+    lv_obj_remove_style_all(top);
+    lv_obj_set_size(top, 760, LV_SIZE_CONTENT);
+    lv_obj_align(top, LV_ALIGN_TOP_MID, 0, 46);
+    lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(top, LV_OBJ_FLAG_SCROLLABLE);
+
+    text(top, "Wi-Fi", theme()->text, &lv_font_montserrat_28);
+    s_wifi_scan_lbl = text(top, "", theme()->muted, NULL);
+
+    lv_obj_t *rescan = lv_button_create(top);
+    lv_obj_set_style_bg_color(rescan, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_border_width(rescan, 0, LV_PART_MAIN);
+    lv_obj_set_ext_click_area(rescan, 16);
+    lv_obj_add_event_cb(rescan, wifi_rescan_cb, LV_EVENT_CLICKED, NULL);
+    text(rescan, "Rescan", theme()->text, NULL);
+
+    s_wifi_list = lv_list_create(s_content);
+    lv_obj_set_size(s_wifi_list, 760, 470);
+    lv_obj_align(s_wifi_list, LV_ALIGN_TOP_MID, 0, 110);
+
+    s_wifi_filled = false;
+    anastasia_host_wifi_scan();
 }
 
 /* ----------------------------------------------------------------------------
@@ -500,6 +565,12 @@ static void tick_cb(lv_timer_t *t)
         snprintf(buf, sizeof(buf), "%d:%02d:%02d", hour12(dt.hour), dt.minute, dt.second);
         lv_label_set_text(s_digital, buf);
     }
+    if (s_wifi_scan_lbl) {
+        int ss = anastasia_host_wifi_scan_state();
+        lv_label_set_text(s_wifi_scan_lbl,
+                          ss == 1 ? "Scanning\xE2\x80\xA6" : ss == 2 ? "Tap your network" : "");
+        if (ss == 2 && !s_wifi_filled) { wifi_fill_list(); s_wifi_filled = true; }
+    }
     if (s_wifi_status_lbl) {
         static const char *ST[] = { "Not connected", "Connecting\xE2\x80\xA6",
                                     "Connected, syncing\xE2\x80\xA6", "Time synced",
@@ -507,6 +578,10 @@ static void tick_cb(lv_timer_t *t)
         int st = anastasia_host_wifi_status();
         if (st < 0 || st > 4) st = 0;
         lv_label_set_text(s_wifi_status_lbl, ST[st]);
+    }
+    if (s_wifi_detail_lbl) {
+        char d[96]; anastasia_host_wifi_detail(d, sizeof(d));
+        lv_label_set_text(s_wifi_detail_lbl, d);
     }
     analog_tick();
 }

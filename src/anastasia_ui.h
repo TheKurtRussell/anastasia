@@ -57,6 +57,15 @@ void anastasia_host_wifi_connect(void);
 /* 0=idle 1=connecting 2=connected 3=synced 4=failed. */
 int anastasia_host_wifi_status(void);
 
+/* Short diagnostic line (MAC / scan count / IP / failure reason). */
+void anastasia_host_wifi_detail(char *buf, int buflen);
+
+/* Scan for networks (background). State: 0 idle, 1 scanning, 2 done. */
+void anastasia_host_wifi_scan(void);
+int  anastasia_host_wifi_scan_state(void);
+int  anastasia_host_wifi_scan_count(void);
+void anastasia_host_wifi_scan_get(int index, char *buf, int buflen);
+
 /* --- UI entry points ----------------------------------------------------- */
 
 /* Build the whole UI on the active LVGL screen. Call once, with the LVGL

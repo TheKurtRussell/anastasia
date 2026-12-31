@@ -26,6 +26,16 @@ void anastasia_host_wifi_save(const char *s, const char *p) { (void)s; (void)p; 
 void anastasia_host_wifi_get_ssid(char *b, int n) { if (n > 0) b[0] = 0; }
 void anastasia_host_wifi_connect(void) {}
 int anastasia_host_wifi_status(void) { return 0; }
+void anastasia_host_wifi_detail(char *b, int n) { if (n > 0) b[0] = 0; }
+static int sim_scan = 0;
+void anastasia_host_wifi_scan(void) { sim_scan = 2; }
+int anastasia_host_wifi_scan_state(void) { return sim_scan; }
+int anastasia_host_wifi_scan_count(void) { return sim_scan == 2 ? 3 : 0; }
+void anastasia_host_wifi_scan_get(int i, char *b, int n) {
+    const char *s[] = { "HomeNetwork", "Neighbor_2G", "CoffeeShop" };
+    if (i >= 0 && i < 3 && n > 0) { strncpy(b, s[i], n - 1); b[n - 1] = 0; }
+    else if (n > 0) b[0] = 0;
+}
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
@@ -80,7 +90,7 @@ int main(int argc, char **argv)
     else if (strcmp(which, "settings") == 0) anastasia_sim_goto(2);
     else if (strcmp(which, "settime") == 0)  anastasia_sim_goto(3);
     else if (strcmp(which, "wifi") == 0)     anastasia_sim_goto(4);
-    pump(30);
+    pump(120);
     lv_refr_now(d);
     (void)tap;
 

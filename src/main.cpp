@@ -36,29 +36,19 @@ static float ay = 0, by = 1, cy = 0;
 
 static uint32_t tick_cb(void) { return millis(); }
 
-/* --- Display flush: push only the changed region ------------------------- */
-static int32_t du_x1, du_y1, du_x2, du_y2;
-static bool    du_dirty = false;
-
+/* --- Display flush: push each changed region on its own ------------------- *
+ * Push exactly this dirty area (clipped), not the bounding box of all of them.
+ * Disjoint updates (e.g. a keyboard key at the bottom + its textarea at the
+ * top) would otherwise union into a near-full-screen push on every keystroke. */
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     (void)px_map;
-    if (!du_dirty) {
-        du_x1 = area->x1; du_y1 = area->y1; du_x2 = area->x2; du_y2 = area->y2;
-        du_dirty = true;
-    } else {
-        if (area->x1 < du_x1) du_x1 = area->x1;
-        if (area->y1 < du_y1) du_y1 = area->y1;
-        if (area->x2 > du_x2) du_x2 = area->x2;
-        if (area->y2 > du_y2) du_y2 = area->y2;
-    }
-    if (lv_display_flush_is_last(disp)) {
-        M5.Display.startWrite();
-        M5.Display.setClipRect(du_x1, du_y1, du_x2 - du_x1 + 1, du_y2 - du_y1 + 1);
-        canvas.pushSprite(0, 0);
-        M5.Display.clearClipRect();
-        M5.Display.endWrite();
-        du_dirty = false;
-    }
+    const int32_t w = area->x2 - area->x1 + 1;
+    const int32_t h = area->y2 - area->y1 + 1;
+    M5.Display.startWrite();
+    M5.Display.setClipRect(area->x1, area->y1, w, h);
+    canvas.pushSprite(0, 0);
+    M5.Display.clearClipRect();
+    M5.Display.endWrite();
     lv_display_flush_ready(disp);
 }
 
@@ -243,6 +233,39 @@ extern "C" void anastasia_host_save_settings(int theme, int analog, int tz) {
 static volatile int  g_wifi_status  = 0;   /* 0 idle 1 connecting 2 connected 3 synced 4 failed */
 static volatile bool g_rtc_pending  = false;
 static anastasia_datetime_t g_rtc_pending_dt;
+static char g_wifi_detail[96] = "";
+
+/* Scan results, filled by scan_task, read by the UI. */
+static volatile int g_scan_state = 0;      /* 0 idle 1 scanning 2 done */
+static volatile int g_scan_count = 0;
+static char         g_scan_ssids[24][33];
+static volatile bool g_wifi_busy = false;  /* only one radio op at a time */
+
+/* Bring the C6 link up once; set the Tab5 SDIO2 pins defensively. */
+static void wifi_radio_up(void) {
+    WiFi.setPins(12, 13, 11, 10, 9, 8, 15);   /* clk,cmd,d0,d1,d2,d3,rst */
+    WiFi.mode(WIFI_STA);
+    vTaskDelay(pdMS_TO_TICKS(150));
+}
+
+static void scan_task(void *arg) {
+    (void)arg;
+    g_scan_state = 1; g_scan_count = 0;
+    wifi_radio_up();
+    String mac = WiFi.macAddress();
+    int n = WiFi.scanNetworks();
+    int c = 0;
+    for (int i = 0; i < n && c < 24; i++) {
+        String s = WiFi.SSID(i);
+        if (s.length() == 0) continue;
+        strncpy(g_scan_ssids[c], s.c_str(), 32); g_scan_ssids[c][32] = 0; c++;
+    }
+    g_scan_count = c;
+    snprintf(g_wifi_detail, sizeof(g_wifi_detail), "MAC %s  found %d", mac.c_str(), n < 0 ? 0 : n);
+    g_scan_state = 2;
+    g_wifi_busy = false;
+    vTaskDelete(NULL);
+}
 
 static void wifi_task(void *arg) {
     (void)arg;
@@ -256,18 +279,25 @@ static void wifi_task(void *arg) {
     tz = prefs.getInt("tz", -5);
     prefs.end();
 
-    if (ssid[0] == 0) { g_wifi_status = 4; vTaskDelete(NULL); return; }
+    if (ssid[0] == 0) {
+        snprintf(g_wifi_detail, sizeof(g_wifi_detail), "no network selected");
+        g_wifi_status = 4; g_wifi_busy = false; vTaskDelete(NULL); return;
+    }
 
-    WiFi.mode(WIFI_STA);
+    wifi_radio_up();
+    String mac = WiFi.macAddress();
+
     WiFi.begin(ssid, pass);
     uint32_t t0 = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) vTaskDelay(pdMS_TO_TICKS(200));
 
     if (WiFi.status() != WL_CONNECTED) {
+        snprintf(g_wifi_detail, sizeof(g_wifi_detail), "MAC %s  assoc failed", mac.c_str());
         g_wifi_status = 4;
         WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
-        vTaskDelete(NULL); return;
+        g_wifi_busy = false; vTaskDelete(NULL); return;
     }
+    snprintf(g_wifi_detail, sizeof(g_wifi_detail), "IP %s", WiFi.localIP().toString().c_str());
     g_wifi_status = 2;
 
     configTime((long)tz * 3600, 0, "pool.ntp.org", "time.nist.gov");
@@ -288,6 +318,7 @@ static void wifi_task(void *arg) {
     }
     /* Done: drop the radio so the C6 link goes idle. */
     WiFi.disconnect(true); WiFi.mode(WIFI_OFF);
+    g_wifi_busy = false;
     vTaskDelete(NULL);
 }
 
@@ -304,10 +335,28 @@ extern "C" void anastasia_host_wifi_get_ssid(char *buf, int buflen) {
     prefs.end();
 }
 extern "C" void anastasia_host_wifi_connect(void) {
-    if (g_wifi_status == 1) return;   /* already connecting */
+    if (g_wifi_busy) return;
+    g_wifi_busy = true;
     xTaskCreatePinnedToCore(wifi_task, "wifi", 12288, NULL, 1, NULL, 0);
 }
 extern "C" int anastasia_host_wifi_status(void) { return g_wifi_status; }
+extern "C" void anastasia_host_wifi_scan(void) {
+    if (g_wifi_busy) return;
+    g_wifi_busy = true;
+    xTaskCreatePinnedToCore(scan_task, "wscan", 8192, NULL, 1, NULL, 0);
+}
+extern "C" int anastasia_host_wifi_scan_state(void) { return g_scan_state; }
+extern "C" int anastasia_host_wifi_scan_count(void) { return g_scan_count; }
+extern "C" void anastasia_host_wifi_scan_get(int i, char *buf, int len) {
+    if (len <= 0) return;
+    if (i < 0 || i >= g_scan_count) { buf[0] = 0; return; }
+    strncpy(buf, g_scan_ssids[i], len - 1); buf[len - 1] = 0;
+}
+extern "C" void anastasia_host_wifi_detail(char *buf, int len) {
+    if (!buf || len <= 0) return;
+    strncpy(buf, g_wifi_detail, len - 1);
+    buf[len - 1] = 0;
+}
 
 /* Seed the RTC from the build time if it's never been set, so the clock ticks
  * from something plausible until the user sets it (Settings -> Set time). */
