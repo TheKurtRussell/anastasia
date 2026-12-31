@@ -23,9 +23,10 @@ jobs:
       - name: Build firmware (ESP-IDF, target esp32p4)
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: release-v5.4
+          esp_idf_version: v5.5
           target: esp32p4
           path: '.'
+          command: "PIP_CONSTRAINT= pip install -U idf-component-manager && sed -i 's/^idf-component-manager.*/idf-component-manager/' /opt/esp/idf/tools/requirements/requirements.core.txt && idf.py build"
 
       - name: Assemble web-flasher site
         run: |

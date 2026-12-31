@@ -1,31 +1,30 @@
-# ---- Target ----
+# Anastasia build config for the M5Stack Tab5 (ESP32-P4).
+# Matches the proven Honeycomb stack on this hardware for a responsive display.
+
 CONFIG_IDF_TARGET="esp32p4"
 
-# ---- Tab5 ships pre-v3.0 P4 silicon ----
-# Without these the IDF 5.5 bootloader targets rev >=3.0 and illegal-instruction
-# loops on the Tab5. (Confirmed from prior Tab5 bring-up.)
-CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
-CONFIG_ESP32P4_REV_MIN_100=y
+# 32MB PSRAM, octal, 200MHz (Tab5). Used for LVGL framebuffers.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_USE_MALLOC=y
 
-# ---- Flash: 16 MB ----
+# 16MB flash + custom dual-slot OTA partition table.
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
-
-# ---- PSRAM (32 MB, 16-line HEX @ 200 MHz on the Tab5) ----
-CONFIG_SPIRAM=y
-CONFIG_SPIRAM_MODE_HEX=y
-CONFIG_SPIRAM_SPEED_200M=y
-
-# ---- Dual-slot OTA + rollback ----
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
-# ---- LVGL fonts used by the UI ----
-CONFIG_LV_FONT_MONTSERRAT_28=y
-CONFIG_LV_FONT_MONTSERRAT_48=y
+# Console over the USB-C (USB-Serial-JTAG), so the browser/serial monitor sees logs.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
-# ---- Misc ----
 CONFIG_FREERTOS_HZ=1000
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 
+# LVGL: RGB565 panel, fonts used by the UI, generous heap for widgets.
+CONFIG_LV_COLOR_DEPTH_16=y
+CONFIG_LV_MEM_SIZE_KILOBYTES=320
+CONFIG_LV_FONT_MONTSERRAT_28=y
+CONFIG_LV_FONT_MONTSERRAT_48=y
