@@ -277,10 +277,15 @@ static lv_obj_t *back_button(lv_obj_t *parent)
     lv_obj_t *b = lv_button_create(parent);
     lv_obj_set_style_bg_color(b, lv_color_hex(theme()->surface), LV_PART_MAIN);
     lv_obj_set_style_border_width(b, 0, LV_PART_MAIN);
-    lv_obj_align(b, LV_ALIGN_TOP_LEFT, 0, 0);
+    /* Big, explicit target placed a little down from the top so neither the
+     * button nor its extended hit area overlaps the Control Center strip
+     * (top 44px) — that overlap was the "tap at just the right place" dead zone. */
+    lv_obj_set_size(b, 168, 60);
+    lv_obj_align(b, LV_ALIGN_TOP_LEFT, 0, 6);
     lv_obj_add_event_cb(b, nav_home_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_set_ext_click_area(b, 28);
-    text(b, LV_SYMBOL_LEFT "  Home", theme()->text, NULL);
+    lv_obj_set_ext_click_area(b, 18);
+    lv_obj_t *l = text(b, LV_SYMBOL_LEFT "  Home", theme()->text, NULL);
+    lv_obj_center(l);
     return b;
 }
 
