@@ -48,6 +48,8 @@ static bool s_wifi_filled;
 static lv_obj_t *s_dash_batt, *s_dash_temp, *s_dash_cpu, *s_dash_ram, *s_dash_psram, *s_dash_up;
 static lv_obj_t *s_pages, *s_dots;
 static lv_obj_t *s_cc, *s_cc_wifi, *s_cc_air, *s_cc_rot;   /* control center */
+static int  s_cc_drag_y0;       /* top-edge drag tracking */
+static bool s_cc_drag_armed;
 
 static void show_home(void);
 static void show_clock(void);
@@ -768,10 +770,27 @@ static void cc_close(void)
     if (s_cc) { lv_obj_del(s_cc); s_cc = NULL; s_cc_wifi = s_cc_air = s_cc_rot = NULL; }
 }
 static void cc_backdrop_cb(lv_event_t *e) { (void)e; cc_close(); }
-static void cc_panel_gesture_cb(lv_event_t *e)
+static int  s_cc_up_y0;
+static bool s_cc_up_armed;
+static void cc_panel_gesture_cb(lv_event_t *e)   /* drag the panel up to close */
 {
-    (void)e;
-    if (lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_TOP) cc_close();
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    if (code == LV_EVENT_PRESSED) {
+        s_cc_up_y0 = p.y;
+        s_cc_up_armed = true;
+    } else if (code == LV_EVENT_PRESSING) {
+        if (s_cc_up_armed && (s_cc_up_y0 - p.y) > 24) {
+            s_cc_up_armed = false;
+            cc_close();
+        }
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_cc_up_armed = false;
+    }
 }
 static void cc_style_toggle(lv_obj_t *btn, bool on)
 {
@@ -864,7 +883,7 @@ static void open_control_center(void)
     lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(panel, 18, LV_PART_MAIN);
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(panel, cc_panel_gesture_cb, LV_EVENT_GESTURE, NULL);
+    lv_obj_add_event_cb(panel, cc_panel_gesture_cb, LV_EVENT_ALL, NULL);
 
     text(panel, "Control Center", theme()->text, &lv_font_montserrat_28);
 
@@ -898,11 +917,28 @@ static void open_control_center(void)
     cc_toggle(trow, LV_SYMBOL_LIST, "Device", false, true, cc_info_cb);
 }
 
-/* Top-edge gesture catcher: a downward swipe from the status bar opens CC. */
+/* Top-edge catcher: press in the status bar + drag down a little opens CC.
+ * Manual drag detection — far more reliable than LVGL's velocity-based
+ * gesture, which needs a fast flick that touchscreens here rarely register. */
 static void cc_trigger_cb(lv_event_t *e)
 {
-    (void)e;
-    if (lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_BOTTOM) open_control_center();
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) return;
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+
+    if (code == LV_EVENT_PRESSED) {
+        s_cc_drag_y0 = p.y;
+        s_cc_drag_armed = true;
+    } else if (code == LV_EVENT_PRESSING) {
+        if (s_cc_drag_armed && (p.y - s_cc_drag_y0) > 24) {
+            s_cc_drag_armed = false;
+            open_control_center();
+        }
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_cc_drag_armed = false;
+    }
 }
 
 /* ----------------------------------------------------------------------------
@@ -943,7 +979,7 @@ void anastasia_build_ui(void)
     lv_obj_align(trigger, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_add_flag(trigger, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(trigger, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(trigger, cc_trigger_cb, LV_EVENT_GESTURE, NULL);
+    lv_obj_add_event_cb(trigger, cc_trigger_cb, LV_EVENT_ALL, NULL);
 
     lv_timer_create(tick_cb, 1000, NULL);
 }
