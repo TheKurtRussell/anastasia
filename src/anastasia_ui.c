@@ -147,9 +147,10 @@ static void clear_content(void)
     if (s_content) lv_obj_clean(s_content);
 }
 
-static void nav_home_cb(lv_event_t *e)     { (void)e; show_home(); }
-static void nav_set_time_cb(lv_event_t *e) { (void)e; show_set_time(); }
-static void nav_wifi_cb(lv_event_t *e)     { (void)e; show_wifi(); }
+static void nav_home_cb(lv_event_t *e)      { (void)e; show_home(); }
+static void nav_set_time_cb(lv_event_t *e)  { (void)e; show_set_time(); }
+static void nav_wifi_cb(lv_event_t *e)      { (void)e; show_wifi(); }
+static void nav_dashboard_cb(lv_event_t *e) { (void)e; show_dashboard(); }
 
 /* ----------------------------------------------------------------------------
  * App framework + iOS-style springboard. A registry drives swipeable pages of
@@ -163,9 +164,8 @@ typedef struct {
 } app_entry_t;
 
 static const app_entry_t APPS[] = {
-    { "Clock",     LV_SYMBOL_BELL,     0x0A84FF, show_clock     },
-    { "Dashboard", LV_SYMBOL_CHARGE,   0x30D158, show_dashboard },
-    { "Settings",  LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings  },
+    { "Clock",    LV_SYMBOL_BELL,     0x0A84FF, show_clock    },
+    { "Settings", LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings },
 };
 #define APP_COUNT   ((int)(sizeof(APPS) / sizeof(APPS[0])))
 #define APPS_PER_PAGE 8     /* 4 columns x 2 rows */
@@ -194,9 +194,6 @@ static void app_icon(lv_obj_t *page, const app_entry_t *app)
     lv_obj_set_style_bg_color(icon, lv_color_hex(app->color), LV_PART_MAIN);
     lv_obj_set_style_bg_grad_color(icon, lv_color_hex(shade(app->color, 0.62f)), LV_PART_MAIN);
     lv_obj_set_style_bg_grad_dir(icon, LV_GRAD_DIR_VER, LV_PART_MAIN);
-    lv_obj_set_style_shadow_width(icon, 18, LV_PART_MAIN);
-    lv_obj_set_style_shadow_color(icon, lv_color_hex(0x000000), LV_PART_MAIN);
-    lv_obj_set_style_shadow_opa(icon, LV_OPA_40, LV_PART_MAIN);
     lv_obj_set_ext_click_area(icon, 12);
     lv_obj_add_event_cb(icon, app_open_cb, LV_EVENT_CLICKED, (void *)app);
     lv_obj_set_flex_flow(icon, LV_FLEX_FLOW_COLUMN);
@@ -432,6 +429,14 @@ static void show_settings(void)
     lv_obj_set_ext_click_area(wifibtn, 16);
     lv_obj_add_event_cb(wifibtn, nav_wifi_cb, LV_EVENT_CLICKED, NULL);
     text(wifibtn, "Setup", 0x06231B, NULL);
+
+    lv_obj_t *r6 = settings_row(list, "Device info");
+    lv_obj_t *infobtn = lv_button_create(r6);
+    lv_obj_set_style_bg_color(infobtn, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_border_width(infobtn, 0, LV_PART_MAIN);
+    lv_obj_set_ext_click_area(infobtn, 16);
+    lv_obj_add_event_cb(infobtn, nav_dashboard_cb, LV_EVENT_CLICKED, NULL);
+    text(infobtn, "View", theme()->text, NULL);
 }
 
 /* ----------------------------------------------------------------------------

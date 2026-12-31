@@ -398,6 +398,8 @@ void setup(void) {
     M5.Display.setRotation(ROTATION);
     M5.Display.setBrightness(160);
     seed_rtc_if_unset();
+    (void)temperatureRead();   /* warm up the temp sensor so the dashboard's
+                                  first read doesn't stall the UI */
 
     canvas.setPsram(true);
     canvas.setColorDepth(lgfx::rgb565_nonswapped);
