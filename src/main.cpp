@@ -3,23 +3,21 @@
  * Hardware foundation: M5GFX (display + touch + power) with LVGL on top.
  *
  * Rendering matches the proven BiscuitManagerTab5 path: LVGL draws into a
- * full-screen M5Canvas (rgb565_nonswapped, PSRAM) pushed with pushSprite().
+ * full-screen M5Canvas (rgb565_nonswapped, PSRAM). Each refresh only the
+ * changed region is pushed (clip-rect + pushSprite), so updates are cheap and
+ * the loop stays free to poll touch fast.
  *
- * Touch: M5GFX's getTouch() does not map cleanly to the display frame at this
- * rotation (the error grows toward the edges — a linear scale/rotation/offset).
- * So we run a 3-point affine calibration at boot: tap three crosshairs, solve
- * the exact correction, apply it to every touch. Capacitive touch is linear, so
- * three points are exact; if touch were already perfect the solve returns ~identity.
+ * Touch: M5GFX's getTouch() doesn't map cleanly to the display frame at this
+ * rotation, so a 3-point affine calibration (tap three crosshairs) is solved
+ * once and saved to NVS. Hold the screen during boot to recalibrate.
  */
 #include <Arduino.h>
 #include <stdio.h>
 #include <math.h>
+#include <Preferences.h>
 #include <M5GFX.h>
 #include <lvgl.h>
 #include "anastasia_ui.h"
-
-/* Crosshair + live coords at the (corrected) tap. Set 0 to remove. */
-#define ANASTASIA_TOUCH_DEBUG 1
 
 /* ---------------------------------------------------------------------------
  * Orientation — landscape, battery in the RIGHT hand. M5GFX rotation 3 = 270.
@@ -28,8 +26,9 @@ static constexpr uint8_t ROTATION = 3;
 static constexpr int32_t SCR_W = 1280;
 static constexpr int32_t SCR_H = 720;
 
-static M5GFX    lcd;
-static M5Canvas canvas(&lcd);
+static M5GFX      lcd;
+static M5Canvas   canvas(&lcd);
+static Preferences prefs;
 
 /* Affine touch correction: sx = ax*rx + bx*ry + cx ; sy = ay*rx + by*ry + cy. */
 static float ax = 1, bx = 0, cx = 0;
@@ -37,27 +36,40 @@ static float ay = 0, by = 1, cy = 0;
 
 static uint32_t tick_cb(void) { return millis(); }
 
+/* --- Display flush: push only the changed region ------------------------- */
+static int32_t du_x1, du_y1, du_x2, du_y2;
+static bool    du_dirty = false;
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
-    (void)area;
     (void)px_map;
+    if (!du_dirty) {
+        du_x1 = area->x1; du_y1 = area->y1; du_x2 = area->x2; du_y2 = area->y2;
+        du_dirty = true;
+    } else {
+        if (area->x1 < du_x1) du_x1 = area->x1;
+        if (area->y1 < du_y1) du_y1 = area->y1;
+        if (area->x2 > du_x2) du_x2 = area->x2;
+        if (area->y2 > du_y2) du_y2 = area->y2;
+    }
     if (lv_display_flush_is_last(disp)) {
         lcd.startWrite();
+        lcd.setClipRect(du_x1, du_y1, du_x2 - du_x1 + 1, du_y2 - du_y1 + 1);
         canvas.pushSprite(0, 0);
+        lcd.clearClipRect();
         lcd.endWrite();
+        du_dirty = false;
     }
     lv_display_flush_ready(disp);
 }
 
-/* ---------------------------------------------------------------------------
- * Touch calibration
- * ------------------------------------------------------------------------- */
+/* --- Raw touch ----------------------------------------------------------- */
 static bool read_raw(int32_t *x, int32_t *y) {
     lgfx::touch_point_t p;
     if (lcd.getTouch(&p, 1) > 0) { *x = p.x; *y = p.y; return true; }
     return false;
 }
 
-/* Cramer's rule for 3x3 A·x = b. Returns false if singular. */
+/* --- Calibration --------------------------------------------------------- */
 static bool solve3(const double A[9], const double b[3], double x[3]) {
     double det = A[0]*(A[4]*A[8]-A[5]*A[7]) - A[1]*(A[3]*A[8]-A[5]*A[6]) + A[2]*(A[3]*A[7]-A[4]*A[6]);
     if (fabs(det) < 1e-9) return false;
@@ -79,7 +91,6 @@ static void draw_cal_screen(int32_t px, int32_t py, int idx) {
     char b[40];
     snprintf(b, sizeof(b), "Tap the cross  (%d of 3)", idx);
     canvas.print(b);
-    /* big target */
     canvas.drawCircle(px, py, 22, 0xFFFF);
     canvas.drawCircle(px, py, 6, 0xF800);
     canvas.drawLine(px - 36, py, px + 36, py, 0xF800);
@@ -87,28 +98,43 @@ static void draw_cal_screen(int32_t px, int32_t py, int idx) {
     canvas.pushSprite(0, 0);
 }
 
-/* Wait for one clean tap; return the averaged raw coords held during it. */
 static void wait_tap(int32_t *rx, int32_t *ry) {
     int32_t x, y;
-    while (!read_raw(&x, &y)) delay(8);          /* wait for press            */
+    while (!read_raw(&x, &y)) delay(8);
     long sx = 0, sy = 0; int n = 0;
-    while (read_raw(&x, &y)) { sx += x; sy += y; n++; delay(8); }   /* hold    */
+    while (read_raw(&x, &y)) { sx += x; sy += y; n++; delay(8); }
     *rx = (int32_t)(sx / n);
     *ry = (int32_t)(sy / n);
-    delay(250);                                   /* debounce release          */
+    delay(250);
+}
+
+static void save_cal(void) {
+    prefs.begin("anastasia", false);
+    prefs.putFloat("ax", ax); prefs.putFloat("bx", bx); prefs.putFloat("cx", cx);
+    prefs.putFloat("ay", ay); prefs.putFloat("by", by); prefs.putFloat("cy", cy);
+    prefs.putBool("cal", true);
+    prefs.end();
+}
+
+static bool load_cal(void) {
+    prefs.begin("anastasia", true);
+    bool have = prefs.getBool("cal", false);
+    if (have) {
+        ax = prefs.getFloat("ax", 1); bx = prefs.getFloat("bx", 0); cx = prefs.getFloat("cx", 0);
+        ay = prefs.getFloat("ay", 0); by = prefs.getFloat("by", 1); cy = prefs.getFloat("cy", 0);
+    }
+    prefs.end();
+    return have;
 }
 
 static void run_calibration(void) {
     const int32_t tx[3] = { 150, 1130,  640 };
     const int32_t ty[3] = { 110,  110,  610 };
     int32_t rx[3], ry[3];
-
     for (int i = 0; i < 3; i++) {
         draw_cal_screen(tx[i], ty[i], i + 1);
         wait_tap(&rx[i], &ry[i]);
     }
-
-    /* A row per tap = [rawx, rawy, 1]; solve for x-coeffs then y-coeffs. */
     double A[9] = {
         (double)rx[0], (double)ry[0], 1.0,
         (double)rx[1], (double)ry[1], 1.0,
@@ -121,33 +147,34 @@ static void run_calibration(void) {
         ax = (float)cX[0]; bx = (float)cX[1]; cx = (float)cX[2];
         ay = (float)cY[0]; by = (float)cY[1]; cy = (float)cY[2];
     }
-    /* If the solve failed (collinear/bad taps) the identity default stands. */
 }
 
-#if ANASTASIA_TOUCH_DEBUG
-static lv_obj_t *s_dbg_dot = nullptr;
-static lv_obj_t *s_dbg_txt = nullptr;
+/* Load saved calibration; recalibrate if none, or if the screen is held at boot. */
+static void setup_calibration(void) {
+    /* ~1s window: touch held now = recalibrate. */
+    canvas.fillSprite(0x0000);
+    canvas.setTextColor(0x8410);
+    canvas.setTextSize(2);
+    canvas.setCursor(60, 60);
+    canvas.print("Anastasia");
+    canvas.setCursor(60, 100);
+    canvas.print("hold screen to recalibrate touch");
+    canvas.pushSprite(0, 0);
 
-static void dbg_overlay_init(void) {
-    lv_obj_t *top = lv_layer_top();
-    s_dbg_dot = lv_obj_create(top);
-    lv_obj_remove_style_all(s_dbg_dot);
-    lv_obj_set_size(s_dbg_dot, 28, 28);
-    lv_obj_set_style_radius(s_dbg_dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(s_dbg_dot, 3, 0);
-    lv_obj_set_style_border_color(s_dbg_dot, lv_color_hex(0xFF2D55), 0);
-    lv_obj_set_style_bg_opa(s_dbg_dot, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(s_dbg_dot, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_clear_flag(s_dbg_dot, LV_OBJ_FLAG_CLICKABLE);
-
-    s_dbg_txt = lv_label_create(top);
-    lv_obj_set_style_text_color(s_dbg_txt, lv_color_hex(0xFF2D55), 0);
-    lv_label_set_text(s_dbg_txt, "touch: --");
-    lv_obj_align(s_dbg_txt, LV_ALIGN_TOP_MID, 0, 24);
+    bool force = false;
+    uint32_t t0 = millis();
+    while (millis() - t0 < 1000) {
+        int32_t x, y;
+        if (read_raw(&x, &y)) { force = true; break; }
+        delay(20);
+    }
+    if (force || !load_cal()) {
+        run_calibration();
+        save_cal();
+    }
 }
-#endif
 
-/* Touch read: raw getTouch -> affine correction -> LVGL. */
+/* --- Touch read for LVGL ------------------------------------------------- */
 static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data) {
     int32_t rx, ry;
     if (read_raw(&rx, &ry)) {
@@ -158,21 +185,13 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data) {
         data->point.x = sx;
         data->point.y = sy;
         data->state   = LV_INDEV_STATE_PRESSED;
-#if ANASTASIA_TOUCH_DEBUG
-        if (s_dbg_dot) lv_obj_set_pos(s_dbg_dot, sx - 14, sy - 14);
-        if (s_dbg_txt) {
-            char b[40];
-            snprintf(b, sizeof(b), "touch: %d, %d", (int)sx, (int)sy);
-            lv_label_set_text(s_dbg_txt, b);
-        }
-#endif
     } else {
         data->state = LV_INDEV_STATE_RELEASED;
     }
 }
 
 void setup(void) {
-    lcd.init();                 /* panel + power rails (charger on)           */
+    lcd.init();                 /* panel + power rails (charger on) */
     lcd.setRotation(ROTATION);
     lcd.setBrightness(160);
 
@@ -180,8 +199,7 @@ void setup(void) {
     canvas.setColorDepth(lgfx::rgb565_nonswapped);
     canvas.createSprite(SCR_W, SCR_H);
 
-    /* Calibrate before LVGL takes over the screen. */
-    run_calibration();
+    setup_calibration();
 
     lv_init();
     lv_tick_set_cb(tick_cb);
@@ -194,15 +212,13 @@ void setup(void) {
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_cb);
+    /* Poll touch fast so taps aren't missed and press/release stay close. */
+    lv_timer_set_period(lv_indev_get_read_timer(indev), 12);
 
     anastasia_build_ui();
-
-#if ANASTASIA_TOUCH_DEBUG
-    dbg_overlay_init();
-#endif
 }
 
 void loop(void) {
     lv_timer_handler();
-    delay(5);
+    delay(4);
 }

@@ -123,6 +123,8 @@ static void home_tile(lv_obj_t *grid, const char *label, const char *sym,
     lv_obj_set_style_border_width(t, 0, LV_PART_MAIN);
     lv_obj_set_style_bg_color(t, lv_color_hex(accent ? theme()->accent : theme()->surface), LV_PART_MAIN);
     lv_obj_add_event_cb(t, cb, LV_EVENT_CLICKED, NULL);
+    /* Forgiving hit target: whole tile + a margin around it is tappable. */
+    lv_obj_set_ext_click_area(t, 28);
 
     lv_obj_t *col = lv_obj_create(t);
     lv_obj_remove_style_all(col);
@@ -163,6 +165,7 @@ static lv_obj_t *back_button(lv_obj_t *parent)
     lv_obj_set_style_border_width(b, 0, LV_PART_MAIN);
     lv_obj_align(b, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_obj_add_event_cb(b, nav_home_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_ext_click_area(b, 28);
     text(b, LV_SYMBOL_LEFT "  Home", theme()->text, NULL);
     return b;
 }
@@ -308,7 +311,10 @@ static void tick_cb(lv_timer_t *t)
         char buf[16];
         snprintf(buf, sizeof(buf), "%d:%02d %s",
                  h ? (h > 12 ? h - 12 : h) : 12, m, h < 12 ? "AM" : "PM");
-        lv_label_set_text(s_status_time, buf);
+        /* Only touch the label when the shown minute actually changes, so the
+         * home screen isn't redrawn/pushed every second for nothing. */
+        if (strcmp(lv_label_get_text(s_status_time), buf) != 0)
+            lv_label_set_text(s_status_time, buf);
     }
     if (s_digital) {
         char buf[16];
