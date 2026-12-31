@@ -19,11 +19,16 @@
  * desktop simulator.
  */
 #include <Arduino.h>
+#include <stdio.h>
 #include <M5GFX.h>
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
 #include <lvgl.h>
 #include <esp_heap_caps.h>
 #include "anastasia_ui.h"
+
+/* Touch-mapping diagnostic: draws a crosshair with live coordinates exactly
+ * where the firmware thinks each tap lands. Set to 0 to remove. */
+#define ANASTASIA_TOUCH_DEBUG 1
 
 /* ---------------------------------------------------------------------------
  * Orientation
@@ -57,10 +62,37 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
     const int32_t w = area->x2 - area->x1 + 1;
     const int32_t h = area->y2 - area->y1 + 1;
     lcd.startWrite();
-    lcd.pushImage(area->x1, area->y1, w, h, reinterpret_cast<const uint16_t *>(px_map));
+    /* LVGL's RGB565 bytes are the opposite order from what this DSI panel
+     * expects, so hand M5GFX a swapped-565 pointer and it byte-swaps on push. */
+    lcd.pushImage(area->x1, area->y1, w, h, reinterpret_cast<const lgfx::swap565_t *>(px_map));
     lcd.endWrite();
     lv_display_flush_ready(disp);
 }
+
+#if ANASTASIA_TOUCH_DEBUG
+static lv_obj_t *s_dbg_dot = nullptr;
+static lv_obj_t *s_dbg_txt = nullptr;
+
+/* Overlay on the top layer (spans the whole display in absolute coords). */
+static void dbg_overlay_init(void) {
+    lv_obj_t *top = lv_layer_top();
+
+    s_dbg_dot = lv_obj_create(top);
+    lv_obj_remove_style_all(s_dbg_dot);
+    lv_obj_set_size(s_dbg_dot, 28, 28);
+    lv_obj_set_style_radius(s_dbg_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(s_dbg_dot, 3, 0);
+    lv_obj_set_style_border_color(s_dbg_dot, lv_color_hex(0xFF2D55), 0);
+    lv_obj_set_style_bg_opa(s_dbg_dot, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(s_dbg_dot, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_clear_flag(s_dbg_dot, LV_OBJ_FLAG_CLICKABLE);
+
+    s_dbg_txt = lv_label_create(top);
+    lv_obj_set_style_text_color(s_dbg_txt, lv_color_hex(0xFF2D55), 0);
+    lv_label_set_text(s_dbg_txt, "touch: --");
+    lv_obj_align(s_dbg_txt, LV_ALIGN_TOP_MID, 0, 24);
+}
+#endif
 
 /* Touch: getTouch() returns landscape coordinates because setRotation is
  * active — the same call the proven Node manager uses. No transform. */
@@ -70,6 +102,14 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data) {
         data->point.x = p.x;
         data->point.y = p.y;
         data->state   = LV_INDEV_STATE_PRESSED;
+#if ANASTASIA_TOUCH_DEBUG
+        if (s_dbg_dot) lv_obj_set_pos(s_dbg_dot, p.x - 14, p.y - 14);
+        if (s_dbg_txt) {
+            char b[40];
+            snprintf(b, sizeof(b), "touch: %d, %d", (int)p.x, (int)p.y);
+            lv_label_set_text(s_dbg_txt, b);
+        }
+#endif
     } else {
         data->state   = LV_INDEV_STATE_RELEASED;
     }
@@ -98,6 +138,10 @@ void setup(void) {
 
     /* Build the launcher shell (pure LVGL, shared with the simulator). */
     anastasia_build_ui();
+
+#if ANASTASIA_TOUCH_DEBUG
+    dbg_overlay_init();
+#endif
 }
 
 void loop(void) {
