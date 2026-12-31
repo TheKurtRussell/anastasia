@@ -405,8 +405,23 @@ void app_main(void)
     }
 
     /* The BSP brings up the MIPI-DSI panel, GT911 touch, the display rail and
-     * LVGL, returning the LVGL display. */
-    lv_display_t *disp = bsp_display_start();
+     * LVGL. We start it with a custom config for ONE reason: the Tab5 wires the
+     * GT911 with no interrupt pin, so LVGL must POLL the touch. The default
+     * task_max_sleep_ms is 500ms, which on a static screen lets the LVGL task
+     * sleep ~0.5s between polls -> touch feels delayed with a "cooldown". A
+     * small sleep makes it poll continuously (like M5Unified's loop) -> snappy. */
+    bsp_display_cfg_t cfg = {
+        .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
+        .buffer_size   = BSP_LCD_H_RES * CONFIG_BSP_LCD_DRAW_BUF_HEIGHT,
+        .double_buffer = true,
+        .flags = {
+            .buff_dma    = true,
+            .buff_spiram = false,
+            .sw_rotate   = true,
+        },
+    };
+    cfg.lvgl_port_cfg.task_max_sleep_ms = 10;   /* poll ~100Hz, not every 500ms */
+    lv_display_t *disp = bsp_display_start_with_config(&cfg);
     bsp_display_backlight_on();
 
     /* Landscape, battery in the right hand (keyboard plugs into the bottom
