@@ -695,7 +695,7 @@ static void dashboard_refresh(void)
 static void show_dashboard(void)
 {
     clear_content();
-    back_button(s_content);
+    lv_obj_t *bk = back_button(s_content);
 
     anastasia_sysinfo_t si; anastasia_host_sysinfo(&si);
     char title[64];
@@ -712,6 +712,7 @@ static void show_dashboard(void)
     lv_obj_set_style_pad_gap(grid, 16, LV_PART_MAIN);
     lv_obj_set_style_pad_top(grid, 40, LV_PART_MAIN);
     lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(grid, LV_OBJ_FLAG_CLICKABLE);   /* don't swallow back taps */
 
     s_dash_batt  = stat_tile(grid, "Battery");
     s_dash_temp  = stat_tile(grid, "Temperature");
@@ -720,6 +721,7 @@ static void show_dashboard(void)
     s_dash_psram = stat_tile(grid, "PSRAM");
     s_dash_up    = stat_tile(grid, "Uptime");
 
+    lv_obj_move_foreground(bk);   /* keep Back above the grid for the full hit area */
     dashboard_refresh();
 }
 
