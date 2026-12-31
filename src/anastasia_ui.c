@@ -29,7 +29,7 @@ static const theme_t THEMES[] = {
  * App state
  * -------------------------------------------------------------------------- */
 static int   g_theme   = 0;
-static bool  g_analog  = false;
+static int   g_analog  = 0;
 static int   g_tz      = -5;
 static long  g_base    = 7 * 3600 + 4 * 60;   /* demo clock base 07:04:00 */
 static long  g_elapsed = 0;
