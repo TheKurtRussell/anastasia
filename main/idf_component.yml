@@ -11,3 +11,5 @@ dependencies:
   # crashing images on this P4 silicon. 2.8.0 uses on_refresh_done and satisfies
   # the BSP's ^2 range.
   espressif/esp_lvgl_port: "==2.8.0"
+  # Touch controller API — we poll it directly (M5's factory method).
+  espressif/esp_lcd_touch: "*"

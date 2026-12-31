@@ -1,0 +1,6 @@
+build/
+sdkconfig
+sim/lvgl/
+sim/anastasia_sim
+sim/*.ppm
+sim/*.png

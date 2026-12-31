@@ -1,0 +1,87 @@
+/*
+ * Desktop LVGL simulator for Anastasia's UI.
+ * Renders anastasia_build_ui() to a 1280x720 framebuffer and writes a PPM,
+ * so the interface can be previewed without flashing the Tab5.
+ *
+ * Optional arg: screen to show — "home" (default), "clock", "settings".
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include "lvgl.h"
+#include "anastasia_ui.h"
+
+#define W 1280
+#define H 720
+static uint16_t fb[W * H];
+
+static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
+{
+    (void)a; (void)px;
+    lv_display_flush_ready(d);
+}
+
+static uint32_t g_ms = 0;
+static uint32_t tick_get(void) { return g_ms; }
+
+/* Inject a tap at a screen point so we can preview Clock/Settings too. */
+static bool g_click = false;
+static lv_point_t g_pt;
+static void sim_indev_read(lv_indev_t *drv, lv_indev_data_t *data)
+{
+    (void)drv;
+    data->point = g_pt;
+    data->state = g_click ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void pump(int frames)
+{
+    for (int i = 0; i < frames; i++) { g_ms += 16; lv_timer_handler(); }
+}
+
+static void tap(lv_display_t *d, int x, int y)
+{
+    g_pt.x = x; g_pt.y = y;
+    g_click = true;  pump(4);
+    g_click = false; pump(4);
+    lv_refr_now(d);
+}
+
+int main(int argc, char **argv)
+{
+    const char *which = argc > 1 ? argv[1] : "home";
+
+    lv_init();
+    lv_tick_set_cb(tick_get);
+
+    lv_display_t *d = lv_display_create(W, H);
+    lv_display_set_flush_cb(d, flush_cb);
+    lv_display_set_buffers(d, fb, NULL, sizeof(fb), LV_DISPLAY_RENDER_MODE_DIRECT);
+
+    lv_indev_t *indev = lv_indev_create();
+    lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(indev, sim_indev_read);
+    lv_indev_set_display(indev, d);
+
+    anastasia_build_ui();
+    if (strcmp(which, "clock") == 0)         anastasia_sim_goto(1);
+    else if (strcmp(which, "settings") == 0) anastasia_sim_goto(2);
+    pump(30);
+    lv_refr_now(d);
+    (void)tap;
+
+    char name[64];
+    snprintf(name, sizeof(name), "out_%s.ppm", which);
+    FILE *f = fopen(name, "wb");
+    fprintf(f, "P6\n%d %d\n255\n", W, H);
+    for (int i = 0; i < W * H; i++) {
+        uint16_t c = fb[i];
+        fputc(((c >> 11) & 0x1F) * 255 / 31, f);
+        fputc(((c >> 5)  & 0x3F) * 255 / 63, f);
+        fputc((c & 0x1F) * 255 / 31, f);
+    }
+    fclose(f);
+    printf("wrote %s\n", name);
+    return 0;
+}

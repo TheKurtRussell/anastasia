@@ -1,0 +1,355 @@
+/*
+ * Anastasia UI — pure LVGL (no ESP-IDF / BSP dependencies).
+ *
+ * Builds the launcher shell: status bar, home grid (Clock / Settings), the
+ * Clock app (digital + analog) and Settings (theme, clock mode, timezone).
+ * Compiles for the Tab5 firmware and for the desktop LVGL simulator alike.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "lvgl.h"
+#include "anastasia_ui.h"
+
+/* ----------------------------------------------------------------------------
+ * Themes (design tokens). Cobalt Blue is the default; Teal and Magenta ship too.
+ * -------------------------------------------------------------------------- */
+typedef struct {
+    const char *name;
+    uint32_t bg, surface, text, muted, accent;
+} theme_t;
+
+static const theme_t THEMES[] = {
+    { "Cobalt Blue", 0x0B0F14, 0x151C24, 0xE7ECF0, 0x8E9AA6, 0x3B82F6 },
+    { "Teal",        0x0E1214, 0x151C20, 0xE7ECEE, 0x99A3A7, 0x1D9E75 },
+    { "Magenta",     0x120C12, 0x1E161E, 0xF0E7EE, 0xA6939F, 0xD4537E },
+};
+
+/* ----------------------------------------------------------------------------
+ * App state
+ * -------------------------------------------------------------------------- */
+static int   g_theme   = 0;
+static bool  g_analog  = false;
+static int   g_tz      = -5;
+static long  g_base    = 7 * 3600 + 4 * 60;   /* demo clock base 07:04:00 */
+static long  g_elapsed = 0;
+
+static lv_obj_t *s_root;
+static lv_obj_t *s_status_time;
+static lv_obj_t *s_content;
+static lv_obj_t *s_digital;
+static lv_obj_t *s_analog_face;
+static lv_obj_t *s_hand_h, *s_hand_m, *s_hand_s;
+static lv_point_precise_t s_pts_h[2], s_pts_m[2], s_pts_s[2];
+
+static void show_home(void);
+static void show_clock(void);
+static void show_settings(void);
+
+static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
+
+static void now_hms(int *h, int *m, int *s)
+{
+    long t = (g_base + g_elapsed) % 86400;
+    if (t < 0) t += 86400;
+    *h = (int)(t / 3600);
+    *m = (int)((t / 60) % 60);
+    *s = (int)(t % 60);
+}
+
+/* ----------------------------------------------------------------------------
+ * Helpers
+ * -------------------------------------------------------------------------- */
+static lv_obj_t *card(lv_obj_t *parent)
+{
+    lv_obj_t *c = lv_obj_create(parent);
+    lv_obj_set_style_bg_color(c, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(c, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(c, 16, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(c, 16, LV_PART_MAIN);
+    return c;
+}
+
+static lv_obj_t *text(lv_obj_t *parent, const char *s, uint32_t color, const lv_font_t *font)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_text(l, s);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), LV_PART_MAIN);
+    if (font) lv_obj_set_style_text_font(l, font, LV_PART_MAIN);
+    return l;
+}
+
+/* ----------------------------------------------------------------------------
+ * Status bar
+ * -------------------------------------------------------------------------- */
+static void build_statusbar(void)
+{
+    lv_obj_t *bar = lv_obj_create(s_root);
+    lv_obj_set_size(bar, LV_PCT(100), 44);
+    lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(bar, 20, LV_PART_MAIN);
+    lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *name = text(bar, "Anastasia", theme()->muted, NULL);
+    lv_obj_align(name, LV_ALIGN_LEFT_MID, 0, 0);
+
+    s_status_time = text(bar, "7:04 AM", theme()->text, NULL);
+    lv_obj_align(s_status_time, LV_ALIGN_RIGHT_MID, 0, 0);
+}
+
+/* ----------------------------------------------------------------------------
+ * Navigation
+ * -------------------------------------------------------------------------- */
+static void clear_content(void)
+{
+    s_digital = s_analog_face = NULL;
+    s_hand_h = s_hand_m = s_hand_s = NULL;
+    if (s_content) lv_obj_clean(s_content);
+}
+
+static void nav_home_cb(lv_event_t *e)     { (void)e; show_home(); }
+static void nav_clock_cb(lv_event_t *e)    { (void)e; show_clock(); }
+static void nav_settings_cb(lv_event_t *e) { (void)e; show_settings(); }
+
+static void home_tile(lv_obj_t *grid, const char *label, const char *sym,
+                      bool accent, lv_event_cb_t cb)
+{
+    lv_obj_t *t = lv_button_create(grid);
+    lv_obj_set_size(t, 170, 130);
+    lv_obj_set_style_radius(t, 18, LV_PART_MAIN);
+    lv_obj_set_style_border_width(t, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(t, lv_color_hex(accent ? theme()->accent : theme()->surface), LV_PART_MAIN);
+    lv_obj_add_event_cb(t, cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *col = lv_obj_create(t);
+    lv_obj_remove_style_all(col);
+    lv_obj_set_size(col, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+
+    uint32_t fg = accent ? 0x06231B : theme()->text;
+    text(col, sym, fg, &lv_font_montserrat_28);
+    lv_obj_t *lbl = text(col, label, fg, NULL);
+    lv_obj_set_style_pad_top(lbl, 6, LV_PART_MAIN);
+}
+
+static void show_home(void)
+{
+    clear_content();
+
+    lv_obj_t *grid = lv_obj_create(s_content);
+    lv_obj_remove_style_all(grid);
+    lv_obj_set_size(grid, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(grid, 24, LV_PART_MAIN);
+    lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+
+    home_tile(grid, "Clock",    LV_SYMBOL_BELL,     true,  nav_clock_cb);
+    home_tile(grid, "Settings", LV_SYMBOL_SETTINGS, false, nav_settings_cb);
+}
+
+/* ----------------------------------------------------------------------------
+ * Clock app
+ * -------------------------------------------------------------------------- */
+static lv_obj_t *back_button(lv_obj_t *parent)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_style_bg_color(b, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_border_width(b, 0, LV_PART_MAIN);
+    lv_obj_align(b, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_add_event_cb(b, nav_home_cb, LV_EVENT_CLICKED, NULL);
+    text(b, LV_SYMBOL_LEFT "  Home", theme()->text, NULL);
+    return b;
+}
+
+static void analog_tick(void)
+{
+    if (!s_analog_face || !s_hand_h) return;
+    int h, m, s; now_hms(&h, &m, &s);
+    lv_coord_t cx = lv_obj_get_width(s_analog_face) / 2;
+    lv_coord_t cy = lv_obj_get_height(s_analog_face) / 2;
+    float ah = (float)((h % 12) * 30 + m * 0.5f) * (float)M_PI / 180.0f;
+    float am = (float)(m * 6) * (float)M_PI / 180.0f;
+    float as = (float)(s * 6) * (float)M_PI / 180.0f;
+
+    s_pts_h[0].x = cx; s_pts_h[0].y = cy;
+    s_pts_h[1].x = cx + (lv_coord_t)(sinf(ah) * 55); s_pts_h[1].y = cy - (lv_coord_t)(cosf(ah) * 55);
+    s_pts_m[0].x = cx; s_pts_m[0].y = cy;
+    s_pts_m[1].x = cx + (lv_coord_t)(sinf(am) * 80); s_pts_m[1].y = cy - (lv_coord_t)(cosf(am) * 80);
+    s_pts_s[0].x = cx; s_pts_s[0].y = cy;
+    s_pts_s[1].x = cx + (lv_coord_t)(sinf(as) * 90); s_pts_s[1].y = cy - (lv_coord_t)(cosf(as) * 90);
+
+    lv_line_set_points(s_hand_h, s_pts_h, 2);
+    lv_line_set_points(s_hand_m, s_pts_m, 2);
+    lv_line_set_points(s_hand_s, s_pts_s, 2);
+}
+
+static lv_obj_t *make_hand(lv_obj_t *face, int w, uint32_t color)
+{
+    lv_obj_t *ln = lv_line_create(face);
+    lv_obj_set_style_line_width(ln, w, LV_PART_MAIN);
+    lv_obj_set_style_line_color(ln, lv_color_hex(color), LV_PART_MAIN);
+    lv_obj_set_style_line_rounded(ln, true, LV_PART_MAIN);
+    return ln;
+}
+
+static void show_clock(void)
+{
+    clear_content();
+    back_button(s_content);
+
+    if (!g_analog) {
+        int h, m, s; now_hms(&h, &m, &s);
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d:%02d:%02d", h ? (h > 12 ? h - 12 : h) : 12, m, s);
+        s_digital = text(s_content, buf, theme()->text, &lv_font_montserrat_48);
+        lv_obj_align(s_digital, LV_ALIGN_CENTER, 0, -10);
+        lv_obj_t *d = text(s_content, "Tuesday, December 30", theme()->muted, NULL);
+        lv_obj_align(d, LV_ALIGN_CENTER, 0, 40);
+    } else {
+        s_analog_face = lv_obj_create(s_content);
+        lv_obj_set_size(s_analog_face, 220, 220);
+        lv_obj_center(s_analog_face);
+        lv_obj_set_style_radius(s_analog_face, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_analog_face, lv_color_hex(theme()->surface), LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_analog_face, 2, LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_analog_face, lv_color_hex(theme()->muted), LV_PART_MAIN);
+        lv_obj_clear_flag(s_analog_face, LV_OBJ_FLAG_SCROLLABLE);
+        s_hand_h = make_hand(s_analog_face, 6, theme()->text);
+        s_hand_m = make_hand(s_analog_face, 4, theme()->text);
+        s_hand_s = make_hand(s_analog_face, 2, theme()->accent);
+        analog_tick();
+    }
+}
+
+/* ----------------------------------------------------------------------------
+ * Settings
+ * -------------------------------------------------------------------------- */
+static void theme_changed_cb(lv_event_t *e)
+{
+    lv_obj_t *dd = lv_event_get_target(e);
+    g_theme = lv_dropdown_get_selected(dd);
+    lv_obj_set_style_bg_color(s_root, lv_color_hex(theme()->bg), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_content, lv_color_hex(theme()->bg), LV_PART_MAIN);
+    show_settings();
+}
+
+static void analog_switch_cb(lv_event_t *e)
+{
+    g_analog = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+}
+
+static void tz_changed_cb(lv_event_t *e)
+{
+    int sel = lv_dropdown_get_selected(lv_event_get_target(e));
+    int new_tz = -8 + sel;
+    g_base += (long)(new_tz - g_tz) * 3600;
+    g_tz = new_tz;
+}
+
+static lv_obj_t *settings_row(lv_obj_t *parent, const char *label)
+{
+    lv_obj_t *row = card(parent);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    text(row, label, theme()->text, NULL);
+    return row;
+}
+
+static void show_settings(void)
+{
+    clear_content();
+    back_button(s_content);
+
+    lv_obj_t *list = lv_obj_create(s_content);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_size(list, 560, LV_SIZE_CONTENT);
+    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 56);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_gap(list, 14, LV_PART_MAIN);
+    lv_obj_clear_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *r1 = settings_row(list, "Theme");
+    lv_obj_t *dd = lv_dropdown_create(r1);
+    lv_dropdown_set_options(dd, "Cobalt Blue\nTeal\nMagenta");
+    lv_dropdown_set_selected(dd, g_theme);
+    lv_obj_add_event_cb(dd, theme_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *r2 = settings_row(list, "Analog clock");
+    lv_obj_t *sw = lv_switch_create(r2);
+    if (g_analog) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(theme()->accent), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(sw, analog_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *r3 = settings_row(list, "Timezone");
+    lv_obj_t *tz = lv_dropdown_create(r3);
+    lv_dropdown_set_options(tz,
+        "UTC-8 Pacific\nUTC-7 Mountain\nUTC-6 Central\nUTC-5 Eastern\nUTC-4 Atlantic");
+    lv_dropdown_set_selected(tz, g_tz + 8);
+    lv_obj_add_event_cb(tz, tz_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+/* ----------------------------------------------------------------------------
+ * 1 Hz tick
+ * -------------------------------------------------------------------------- */
+static void tick_cb(lv_timer_t *t)
+{
+    (void)t;
+    g_elapsed++;
+    int h, m, s; now_hms(&h, &m, &s);
+    if (s_status_time) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d:%02d %s",
+                 h ? (h > 12 ? h - 12 : h) : 12, m, h < 12 ? "AM" : "PM");
+        lv_label_set_text(s_status_time, buf);
+    }
+    if (s_digital) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d:%02d:%02d", h ? (h > 12 ? h - 12 : h) : 12, m, s);
+        lv_label_set_text(s_digital, buf);
+    }
+    analog_tick();
+}
+
+/* ----------------------------------------------------------------------------
+ * Entry point
+ * -------------------------------------------------------------------------- */
+void anastasia_build_ui(void)
+{
+    s_root = lv_screen_active();
+    lv_obj_set_style_bg_color(s_root, lv_color_hex(theme()->bg), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
+
+    build_statusbar();
+
+    /* Content fills everything below the 44px status bar. NOTE: LV_PCT() is an
+     * encoded value, so "LV_PCT(100) - 44" is invalid — compute the height from
+     * the live display resolution instead. */
+    lv_coord_t vh = lv_display_get_vertical_resolution(lv_display_get_default());
+    s_content = lv_obj_create(s_root);
+    lv_obj_set_size(s_content, LV_PCT(100), vh - 44);
+    lv_obj_align(s_content, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(s_content, lv_color_hex(theme()->bg), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_content, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_content, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_content, 20, LV_PART_MAIN);
+    lv_obj_clear_flag(s_content, LV_OBJ_FLAG_SCROLLABLE);
+
+    show_home();
+    lv_timer_create(tick_cb, 1000, NULL);
+}
+
+void anastasia_sim_goto(int which)
+{
+    if (which == 1)      show_clock();
+    else if (which == 2) show_settings();
+    else                 show_home();
+}
