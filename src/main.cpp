@@ -11,6 +11,7 @@
  */
 #include <Arduino.h>
 #include <stdio.h>
+#include <string.h>
 #include <math.h>
 #include <Preferences.h>
 #include <M5Unified.h>
@@ -185,11 +186,73 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data) {
     }
 }
 
+/* --- Host hooks for the UI: real time (RX8130CE RTC) + settings (NVS) ----- */
+static int month_from_abbr(const char *s) {
+    static const char *M = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    for (int i = 0; i < 12; i++) if (strncmp(s, M + i * 3, 3) == 0) return i + 1;
+    return 1;
+}
+static int weekday_of(int y, int m, int d) {   /* Sakamoto's algorithm, 0=Sunday */
+    static const int t[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    if (m < 3) y -= 1;
+    return (y + y/4 - y/100 + y/400 + t[m - 1] + d) % 7;
+}
+
+extern "C" bool anastasia_host_now(anastasia_datetime_t *out) {
+    if (!M5.Rtc.isEnabled()) return false;
+    auto dt = M5.Rtc.getDateTime();
+    out->year   = dt.date.year;   out->month  = dt.date.month;   out->day    = dt.date.date;
+    out->weekday = dt.date.weekDay;
+    out->hour   = dt.time.hours;  out->minute = dt.time.minutes; out->second = dt.time.seconds;
+    return true;
+}
+extern "C" void anastasia_host_set_time(const anastasia_datetime_t *t) {
+    m5::rtc_datetime_t dt;
+    dt.date.year    = t->year;
+    dt.date.month   = t->month;
+    dt.date.date    = t->day;
+    dt.date.weekDay = weekday_of(t->year, t->month, t->day);
+    dt.time.hours   = t->hour;
+    dt.time.minutes = t->minute;
+    dt.time.seconds = t->second;
+    M5.Rtc.setDateTime(dt);
+}
+extern "C" void anastasia_host_load_settings(int *theme, int *analog, int *tz) {
+    prefs.begin("anastasia", true);
+    if (prefs.isKey("theme"))  *theme  = prefs.getInt("theme", *theme);
+    if (prefs.isKey("analog")) *analog = prefs.getInt("analog", *analog);
+    if (prefs.isKey("tz"))     *tz     = prefs.getInt("tz", *tz);
+    prefs.end();
+}
+extern "C" void anastasia_host_save_settings(int theme, int analog, int tz) {
+    prefs.begin("anastasia", false);
+    prefs.putInt("theme", theme);
+    prefs.putInt("analog", analog);
+    prefs.putInt("tz", tz);
+    prefs.end();
+}
+
+/* Seed the RTC from the build time if it's never been set, so the clock ticks
+ * from something plausible until the user sets it (Settings -> Set time). */
+static void seed_rtc_if_unset(void) {
+    if (!M5.Rtc.isEnabled()) return;
+    auto now = M5.Rtc.getDateTime();
+    if (now.date.year >= 2024 && now.date.year <= 2099) return;
+    char mon[4] = {0}; int d = 1, y = 2026, h = 0, mi = 0, s = 0;
+    sscanf(__DATE__, "%3s %d %d", mon, &d, &y);
+    sscanf(__TIME__, "%d:%d:%d", &h, &mi, &s);
+    anastasia_datetime_t b;
+    b.year = y; b.month = month_from_abbr(mon); b.day = d;
+    b.weekday = 0; b.hour = h; b.minute = mi; b.second = s;
+    anastasia_host_set_time(&b);
+}
+
 void setup(void) {
     auto cfg = M5.config();
     M5.begin(cfg);              /* panel + touch + power (charger on) + RTC/IMU */
     M5.Display.setRotation(ROTATION);
     M5.Display.setBrightness(160);
+    seed_rtc_if_unset();
 
     canvas.setPsram(true);
     canvas.setColorDepth(lgfx::rgb565_nonswapped);

@@ -41,21 +41,36 @@ static lv_obj_t *s_digital;
 static lv_obj_t *s_analog_face;
 static lv_obj_t *s_hand_h, *s_hand_m, *s_hand_s;
 static lv_point_precise_t s_pts_h[2], s_pts_m[2], s_pts_s[2];
+static lv_obj_t *s_roll_h, *s_roll_m;
 
 static void show_home(void);
 static void show_clock(void);
 static void show_settings(void);
+static void show_set_time(void);
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
 
-static void now_hms(int *h, int *m, int *s)
+static const char *WEEKDAYS[7] = { "Sunday", "Monday", "Tuesday", "Wednesday",
+                                   "Thursday", "Friday", "Saturday" };
+static const char *MONTHS[12]  = { "January", "February", "March", "April", "May",
+                                   "June", "July", "August", "September", "October",
+                                   "November", "December" };
+
+/* Current time: real RTC via the host, else the demo counter (simulator). */
+static void get_now(anastasia_datetime_t *dt)
 {
+    if (anastasia_host_now(dt)) return;
+
     long t = (g_base + g_elapsed) % 86400;
     if (t < 0) t += 86400;
-    *h = (int)(t / 3600);
-    *m = (int)((t / 60) % 60);
-    *s = (int)(t % 60);
+    dt->hour = (int)(t / 3600);
+    dt->minute = (int)((t / 60) % 60);
+    dt->second = (int)(t % 60);
+    dt->year = 2026; dt->month = 12; dt->day = 30; dt->weekday = 3; /* demo date */
 }
+
+/* "7" for 0/12, 12-hour hour. */
+static int hour12(int h) { return h % 12 ? h % 12 : 12; }
 
 /* ----------------------------------------------------------------------------
  * Helpers
@@ -107,12 +122,14 @@ static void clear_content(void)
 {
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
+    s_roll_h = s_roll_m = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
 
 static void nav_home_cb(lv_event_t *e)     { (void)e; show_home(); }
 static void nav_clock_cb(lv_event_t *e)    { (void)e; show_clock(); }
 static void nav_settings_cb(lv_event_t *e) { (void)e; show_settings(); }
+static void nav_set_time_cb(lv_event_t *e) { (void)e; show_set_time(); }
 
 static void home_tile(lv_obj_t *grid, const char *label, const char *sym,
                       bool accent, lv_event_cb_t cb)
@@ -174,7 +191,8 @@ static lv_obj_t *back_button(lv_obj_t *parent)
 static void analog_tick(void)
 {
     if (!s_analog_face || !s_hand_h) return;
-    int h, m, s; now_hms(&h, &m, &s);
+    anastasia_datetime_t dt; get_now(&dt);
+    int h = dt.hour, m = dt.minute, s = dt.second;
     lv_coord_t cx = lv_obj_get_width(s_analog_face) / 2;
     lv_coord_t cy = lv_obj_get_height(s_analog_face) / 2;
     float ah = (float)((h % 12) * 30 + m * 0.5f) * (float)M_PI / 180.0f;
@@ -208,12 +226,15 @@ static void show_clock(void)
     back_button(s_content);
 
     if (!g_analog) {
-        int h, m, s; now_hms(&h, &m, &s);
+        anastasia_datetime_t dt; get_now(&dt);
         char buf[16];
-        snprintf(buf, sizeof(buf), "%d:%02d:%02d", h ? (h > 12 ? h - 12 : h) : 12, m, s);
+        snprintf(buf, sizeof(buf), "%d:%02d:%02d", hour12(dt.hour), dt.minute, dt.second);
         s_digital = text(s_content, buf, theme()->text, &lv_font_montserrat_48);
         lv_obj_align(s_digital, LV_ALIGN_CENTER, 0, -10);
-        lv_obj_t *d = text(s_content, "Tuesday, December 30", theme()->muted, NULL);
+        char datebuf[48];
+        snprintf(datebuf, sizeof(datebuf), "%s, %s %d",
+                 WEEKDAYS[dt.weekday % 7], MONTHS[(dt.month + 11) % 12], dt.day);
+        lv_obj_t *d = text(s_content, datebuf, theme()->muted, NULL);
         lv_obj_align(d, LV_ALIGN_CENTER, 0, 40);
     } else {
         s_analog_face = lv_obj_create(s_content);
@@ -240,20 +261,20 @@ static void theme_changed_cb(lv_event_t *e)
     g_theme = lv_dropdown_get_selected(dd);
     lv_obj_set_style_bg_color(s_root, lv_color_hex(theme()->bg), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_content, lv_color_hex(theme()->bg), LV_PART_MAIN);
+    anastasia_host_save_settings(g_theme, g_analog, g_tz);
     show_settings();
 }
 
 static void analog_switch_cb(lv_event_t *e)
 {
     g_analog = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    anastasia_host_save_settings(g_theme, g_analog, g_tz);
 }
 
 static void tz_changed_cb(lv_event_t *e)
 {
-    int sel = lv_dropdown_get_selected(lv_event_get_target(e));
-    int new_tz = -8 + sel;
-    g_base += (long)(new_tz - g_tz) * 3600;
-    g_tz = new_tz;
+    g_tz = -8 + lv_dropdown_get_selected(lv_event_get_target(e));
+    anastasia_host_save_settings(g_theme, g_analog, g_tz);
 }
 
 static lv_obj_t *settings_row(lv_obj_t *parent, const char *label)
@@ -298,6 +319,80 @@ static void show_settings(void)
         "UTC-8 Pacific\nUTC-7 Mountain\nUTC-6 Central\nUTC-5 Eastern\nUTC-4 Atlantic");
     lv_dropdown_set_selected(tz, g_tz + 8);
     lv_obj_add_event_cb(tz, tz_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *r4 = settings_row(list, "Set time");
+    lv_obj_t *setbtn = lv_button_create(r4);
+    lv_obj_set_style_bg_color(setbtn, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_border_width(setbtn, 0, LV_PART_MAIN);
+    lv_obj_set_ext_click_area(setbtn, 16);
+    lv_obj_add_event_cb(setbtn, nav_set_time_cb, LV_EVENT_CLICKED, NULL);
+    text(setbtn, "Set", 0x06231B, NULL);
+}
+
+/* ----------------------------------------------------------------------------
+ * Set time (writes the RTC via the host)
+ * -------------------------------------------------------------------------- */
+static lv_obj_t *make_roller(lv_obj_t *parent, int count, int selected)
+{
+    char opts[256];
+    int pos = 0;
+    for (int i = 0; i < count && pos < (int)sizeof(opts) - 4; i++)
+        pos += snprintf(opts + pos, sizeof(opts) - pos, i ? "\n%02d" : "%02d", i);
+    lv_obj_t *r = lv_roller_create(parent);
+    lv_roller_set_options(r, opts, LV_ROLLER_MODE_NORMAL);
+    lv_roller_set_visible_row_count(r, 3);
+    lv_roller_set_selected(r, selected, LV_ANIM_OFF);
+    lv_obj_set_width(r, 110);
+    return r;
+}
+
+static void set_time_save_cb(lv_event_t *e)
+{
+    (void)e;
+    anastasia_datetime_t dt; get_now(&dt);   /* keep today's date */
+    dt.hour   = (int)lv_roller_get_selected(s_roll_h);
+    dt.minute = (int)lv_roller_get_selected(s_roll_m);
+    dt.second = 0;
+    anastasia_host_set_time(&dt);
+    show_settings();
+}
+
+static void show_set_time(void)
+{
+    clear_content();
+    back_button(s_content);
+
+    anastasia_datetime_t dt; get_now(&dt);
+
+    lv_obj_t *box = lv_obj_create(s_content);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_center(box);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(box, 18, LV_PART_MAIN);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+    text(box, "Set time", theme()->text, &lv_font_montserrat_28);
+
+    lv_obj_t *rollers = lv_obj_create(box);
+    lv_obj_remove_style_all(rollers);
+    lv_obj_set_size(rollers, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(rollers, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(rollers, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(rollers, 10, LV_PART_MAIN);
+    lv_obj_clear_flag(rollers, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_roll_h = make_roller(rollers, 24, dt.hour);
+    text(rollers, ":", theme()->text, &lv_font_montserrat_28);
+    s_roll_m = make_roller(rollers, 60, dt.minute);
+
+    lv_obj_t *save = lv_button_create(box);
+    lv_obj_set_style_bg_color(save, lv_color_hex(theme()->accent), LV_PART_MAIN);
+    lv_obj_set_style_border_width(save, 0, LV_PART_MAIN);
+    lv_obj_set_ext_click_area(save, 20);
+    lv_obj_add_event_cb(save, set_time_save_cb, LV_EVENT_CLICKED, NULL);
+    text(save, "Save", 0x06231B, NULL);
 }
 
 /* ----------------------------------------------------------------------------
@@ -307,11 +402,11 @@ static void tick_cb(lv_timer_t *t)
 {
     (void)t;
     g_elapsed++;
-    int h, m, s; now_hms(&h, &m, &s);
+    anastasia_datetime_t dt; get_now(&dt);
     if (s_status_time) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%d:%02d %s",
-                 h ? (h > 12 ? h - 12 : h) : 12, m, h < 12 ? "AM" : "PM");
+                 hour12(dt.hour), dt.minute, dt.hour < 12 ? "AM" : "PM");
         /* Only touch the label when the shown minute actually changes, so the
          * home screen isn't redrawn/pushed every second for nothing. */
         if (strcmp(lv_label_get_text(s_status_time), buf) != 0)
@@ -319,7 +414,7 @@ static void tick_cb(lv_timer_t *t)
     }
     if (s_digital) {
         char buf[16];
-        snprintf(buf, sizeof(buf), "%d:%02d:%02d", h ? (h > 12 ? h - 12 : h) : 12, m, s);
+        snprintf(buf, sizeof(buf), "%d:%02d:%02d", hour12(dt.hour), dt.minute, dt.second);
         lv_label_set_text(s_digital, buf);
     }
     analog_tick();
@@ -330,6 +425,9 @@ static void tick_cb(lv_timer_t *t)
  * -------------------------------------------------------------------------- */
 void anastasia_build_ui(void)
 {
+    anastasia_host_load_settings(&g_theme, &g_analog, &g_tz);
+    if (g_theme < 0 || g_theme > 2) g_theme = 0;
+
     s_root = lv_screen_active();
     lv_obj_set_style_bg_color(s_root, lv_color_hex(theme()->bg), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, LV_PART_MAIN);
@@ -358,5 +456,6 @@ void anastasia_sim_goto(int which)
 {
     if (which == 1)      show_clock();
     else if (which == 2) show_settings();
+    else if (which == 3) show_set_time();
     else                 show_home();
 }

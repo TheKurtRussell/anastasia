@@ -16,6 +16,13 @@
 #define H 720
 static uint16_t fb[W * H];
 
+/* Host hooks are firmware-only; the simulator stubs them (UI falls back to its
+ * demo clock, and settings aren't persisted between runs). */
+bool anastasia_host_now(anastasia_datetime_t *out) { (void)out; return false; }
+void anastasia_host_set_time(const anastasia_datetime_t *t) { (void)t; }
+void anastasia_host_load_settings(int *a, int *b, int *c) { (void)a; (void)b; (void)c; }
+void anastasia_host_save_settings(int a, int b, int c) { (void)a; (void)b; (void)c; }
+
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
     (void)a; (void)px;
@@ -67,6 +74,7 @@ int main(int argc, char **argv)
     anastasia_build_ui();
     if (strcmp(which, "clock") == 0)         anastasia_sim_goto(1);
     else if (strcmp(which, "settings") == 0) anastasia_sim_goto(2);
+    else if (strcmp(which, "settime") == 0)  anastasia_sim_goto(3);
     pump(30);
     lv_refr_now(d);
     (void)tap;

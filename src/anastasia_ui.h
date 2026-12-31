@@ -2,15 +2,48 @@
  * Anastasia UI — pure LVGL, no hardware dependencies.
  *
  * This header exposes the UI entry point so it can be driven by BOTH the Tab5
- * firmware (anastasia_main.c) and the desktop LVGL simulator (sim/sim_main.c).
+ * firmware (main.cpp) and the desktop LVGL simulator (sim/sim_main.c).
  * Everything in anastasia_ui.c uses only lvgl.h + libc, so it builds anywhere.
+ *
+ * The firmware provides real time (RX8130CE RTC) and persistent storage (NVS)
+ * through the host hooks below; the simulator provides stubs.
  */
 #ifndef ANASTASIA_UI_H
 #define ANASTASIA_UI_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Wall-clock date/time passed between the UI and the host. */
+typedef struct {
+    int year;     /* e.g. 2026            */
+    int month;    /* 1..12                */
+    int day;      /* 1..31                */
+    int weekday;  /* 0=Sunday .. 6=Saturday */
+    int hour;     /* 0..23                */
+    int minute;   /* 0..59                */
+    int second;   /* 0..59                */
+} anastasia_datetime_t;
+
+/* --- Host hooks: implemented by the firmware, stubbed by the simulator. --- */
+
+/* Fill *out with the current time. Return true if it's real (RTC); false means
+ * no real clock is available and the UI should fall back to a demo time. */
+bool anastasia_host_now(anastasia_datetime_t *out);
+
+/* Persist the wall-clock time the user set (writes the RTC on hardware). */
+void anastasia_host_set_time(const anastasia_datetime_t *t);
+
+/* Load persisted settings; leave a value untouched if nothing is stored. */
+void anastasia_host_load_settings(int *theme_idx, int *analog, int *tz_offset);
+
+/* Persist settings. */
+void anastasia_host_save_settings(int theme_idx, int analog, int tz_offset);
+
+/* --- UI entry points ----------------------------------------------------- */
 
 /* Build the whole UI on the active LVGL screen. Call once, with the LVGL
  * display already created (and, on hardware, the display lock held). */
