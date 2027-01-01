@@ -53,7 +53,6 @@ bool anastasia_host_airplane_get(void) { return sim_air; }
 void anastasia_host_airplane_set(bool on) { sim_air = on; }
 bool anastasia_host_rotlock_get(void) { return sim_rot; }
 void anastasia_host_rotlock_set(bool on) { sim_rot = on; }
-void anastasia_host_frame_stats(uint32_t *p, uint32_t *f) { if (p) *p = 0; if (f) *f = 0; }
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {

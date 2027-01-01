@@ -37,9 +37,6 @@ typedef struct {
 
 void anastasia_host_sysinfo(anastasia_sysinfo_t *out);
 
-/* TEMP diagnostic: peak present / flip time (us) since last call. */
-void anastasia_host_frame_stats(uint32_t *present_us, uint32_t *flip_us);
-
 /* Wall-clock date/time passed between the UI and the host. */
 typedef struct {
     int year;     /* e.g. 2026            */

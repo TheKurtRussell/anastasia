@@ -36,7 +36,6 @@ static long  g_elapsed = 0;
 
 static lv_obj_t *s_root;
 static lv_obj_t *s_status_time;
-static lv_obj_t *s_status_name;   /* TEMP: shows frame timing for diagnosis */
 static lv_obj_t *s_content;
 static lv_obj_t *s_digital;
 static lv_obj_t *s_analog_face;
@@ -129,8 +128,8 @@ static void build_statusbar(void)
     lv_obj_set_style_pad_hor(bar, 20, LV_PART_MAIN);
     lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
 
-    s_status_name = text(bar, "Anastasia", theme()->muted, NULL);
-    lv_obj_align(s_status_name, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *name = text(bar, "Anastasia", theme()->muted, NULL);
+    lv_obj_align(name, LV_ALIGN_LEFT_MID, 0, 0);
 
     s_status_time = text(bar, "7:04 AM", theme()->text, NULL);
     lv_obj_align(s_status_time, LV_ALIGN_RIGHT_MID, 0, 0);
@@ -733,13 +732,6 @@ static void tick_cb(lv_timer_t *t)
 {
     (void)t;
     g_elapsed++;
-    if (s_status_name) {   /* TEMP frame-timing readout */
-        uint32_t p = 0, f = 0; anastasia_host_frame_stats(&p, &f);
-        char b[48];
-        snprintf(b, sizeof(b), "present %lu / flip %lu us",
-                 (unsigned long)p, (unsigned long)f);
-        lv_label_set_text(s_status_name, b);
-    }
     anastasia_datetime_t dt; get_now(&dt);
     if (s_status_time) {
         char buf[16];

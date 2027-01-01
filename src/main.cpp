@@ -72,9 +72,6 @@ static int s_draw_idx = 1;                 /* back buffer (0 is visible at boot)
 static const size_t  FB_BYTES  = (size_t)SCR_W * SCR_H * 2;
 static constexpr int PANEL_PW = 720, PANEL_PH = 1280;   /* native panel geometry */
 
-/* TEMP diagnostic: peak present / flip time (us) over the last read window. */
-static volatile uint32_t g_present_us_max = 0, g_flip_us_max = 0;
-
 /* Rotate one LVGL-space region of the landscape canvas into the portrait DSI
  * frame buffer with the PPA (hardware), placing it at the rotated offset. The
  * CPU-drawn canvas rows are flushed to PSRAM first (PPA reads PSRAM directly).
@@ -180,7 +177,6 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
             else for (int i = 0; i < s_cur_n; i++) pend_add(b, &s_cur[i]);
         }
 
-        const uint32_t _t0 = micros();
         void *out = s_dsi->getBuffer(s_draw_idx);
 
         /* Hardware-rotate this buffer's accumulated dirty into the frame buffer. */
@@ -193,12 +189,8 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
             }
         }
 
-        /* Queue the swap WITHOUT waiting for vsync. */
-        const uint32_t _t1 = micros();
+        /* Queue the swap WITHOUT waiting for vsync (flip is ~free). */
         esp_lcd_panel_draw_bitmap(s_panel_h, 0, 0, PANEL_PW, PANEL_PH, out);
-        const uint32_t _t2 = micros();
-        if (_t2 - _t0 > g_present_us_max) g_present_us_max = _t2 - _t0;
-        if (_t2 - _t1 > g_flip_us_max)    g_flip_us_max    = _t2 - _t1;
 
         s_pend_n[s_draw_idx] = 0; s_pend_full[s_draw_idx] = false;
         s_draw_idx = (s_draw_idx + 1) % s_nbuf;
@@ -583,11 +575,6 @@ extern "C" bool anastasia_host_rotlock_get(void) { return g_rotlock; }
 extern "C" void anastasia_host_rotlock_set(bool on) {
     g_rotlock = on;
     prefs.begin("anastasia", false); prefs.putBool("rotlock", on); prefs.end();
-}
-extern "C" void anastasia_host_frame_stats(uint32_t *present_us, uint32_t *flip_us) {
-    if (present_us) *present_us = g_present_us_max;
-    if (flip_us)    *flip_us    = g_flip_us_max;
-    g_present_us_max = 0; g_flip_us_max = 0;   /* peak over the last read window */
 }
 extern "C" void anastasia_host_wifi_detail(char *buf, int len) {
     if (!buf || len <= 0) return;
