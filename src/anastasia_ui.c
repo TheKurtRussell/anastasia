@@ -511,7 +511,7 @@ static void calc_input(const char *tok)
         if (s_calc_committed) { s_expr[0] = 0; s_result[0] = 0; }
         else calc_backspace();
     } else {
-        bool isop = strchr("+-*/^", tok[0]) != NULL;     /* includes ^2 and /100 */
+        bool isop = strchr("+-*/^", tok[0]) != NULL;     /* includes /100 */
         if (s_calc_committed) {
             if (isop && s_result[0] && strcmp(s_result, "Error") != 0)
                 snprintf(s_expr, sizeof(s_expr), (tok[0] == '^' && s_result[0] == '-') ? "(%s)" : "%s", s_result);
@@ -599,8 +599,9 @@ static void show_calculator(void)
 
     calc_button(grid, "pi", "pi", fn); calc_button(grid, "e", "e", fn);
     calc_button(grid, "^", "^", fn);
-    calc_button(grid, "0", "0", num); calc_button(grid, ".", ".", num);
-    calc_button(grid, "x2", "^2", fn); calc_button(grid, "=", "=", op);
+    lv_obj_t *zero = calc_button(grid, "0", "0", num);
+    lv_obj_set_width(lv_obj_get_parent(zero), 156 * 2 + 12);   /* double-width 0 */
+    calc_button(grid, ".", ".", num); calc_button(grid, "=", "=", op);
 
     calc_refresh();
     lv_obj_move_foreground(bk);   /* keep Back tappable above everything */
