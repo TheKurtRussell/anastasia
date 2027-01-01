@@ -18,6 +18,8 @@
 #include <WiFi.h>
 #include <M5Unified.h>
 #include <lvgl.h>
+#include <lgfx/v1/panel/Panel_FrameBufferBase.hpp>   /* page-flip (2 DPI buffers) */
+#include "esp_cache.h"                                /* cache write-back to PSRAM */
 #include "anastasia_ui.h"
 
 /* ---------------------------------------------------------------------------
@@ -36,19 +38,91 @@ static float ay = 0, by = 1, cy = 0;
 
 static uint32_t tick_cb(void) { return millis(); }
 
-/* --- Display flush: push each changed region on its own ------------------- *
- * Push exactly this dirty area (clipped), not the bounding box of all of them.
- * Disjoint updates (e.g. a keyboard key at the bottom + its textarea at the
- * top) would otherwise union into a near-full-screen push on every keystroke. */
-static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
-    (void)px_map;
-    const int32_t w = area->x2 - area->x1 + 1;
-    const int32_t h = area->y2 - area->y1 + 1;
-    M5.Display.startWrite();
-    M5.Display.setClipRect(area->x1, area->y1, w, h);
+/* --- Display flush: tear-free page-flip (two DPI frame buffers) ----------- *
+ * The Tab5 panel is MIPI-DSI video mode: it scans one frame buffer out
+ * continuously, so writing a full frame into the live buffer shows a wipe.
+ * M5GFX 0.3.2 lets us allocate two DPI buffers and page-flip: draw each refresh
+ * into the OFF-SCREEN buffer, then swap it in at the frame boundary
+ * (setVisibleBufferIndex waits for vsync) so nothing tears.
+ *
+ * CRITICAL (learned the hard way): the DPI DMA reads PSRAM directly, bypassing
+ * the CPU cache, so drawn pixels must be flushed with esp_cache_msync(C2M)
+ * before the swap -- otherwise the flipped buffer scans stale memory and the
+ * screen is blank. Both buffers are kept current with only the dirty regions:
+ * each cycle pushes this cycle's dirty areas plus the previous cycle's (the
+ * back buffer held the frame from two cycles ago), keeping incremental updates
+ * (clock tick, keystrokes) cheap. The first couple of presents push the whole
+ * screen so both buffers start fully painted. Falls back to the original
+ * single-buffer push if two buffers weren't allocated. */
+static lgfx::Panel_FrameBufferBase *s_fb_panel = nullptr;  /* set iff >=2 buffers */
+static int s_draw_idx    = 1;                 /* back buffer we draw into */
+static int s_full_frames = 2;                 /* first N presents push whole screen */
+static const size_t FB_BYTES = (size_t)SCR_W * SCR_H * 2;
+
+#define MAX_DIRTY 12
+typedef struct { int16_t x1, y1, x2, y2; } drect_t;
+static drect_t s_cur[MAX_DIRTY];  static int s_cur_n = 0;  static bool s_cur_full = false;
+static drect_t s_prev[MAX_DIRTY]; static int s_prev_n = 0; static bool s_prev_full = false;
+
+static inline void push_rect(int32_t x1, int32_t y1, int32_t x2, int32_t y2) {
+    M5.Display.setClipRect(x1, y1, x2 - x1 + 1, y2 - y1 + 1);
     canvas.pushSprite(0, 0);
     M5.Display.clearClipRect();
-    M5.Display.endWrite();
+}
+
+static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
+    (void)px_map;
+
+    if (!s_fb_panel) {                 /* single-buffer fallback (original path) */
+        M5.Display.startWrite();
+        M5.Display.setClipRect(area->x1, area->y1,
+                               area->x2 - area->x1 + 1, area->y2 - area->y1 + 1);
+        canvas.pushSprite(0, 0);
+        M5.Display.clearClipRect();
+        M5.Display.endWrite();
+        lv_display_flush_ready(disp);
+        return;
+    }
+
+    if (s_cur_n < MAX_DIRTY) {
+        s_cur[s_cur_n].x1 = area->x1; s_cur[s_cur_n].y1 = area->y1;
+        s_cur[s_cur_n].x2 = area->x2; s_cur[s_cur_n].y2 = area->y2;
+        s_cur_n++;
+    } else {
+        s_cur_full = true;
+    }
+
+    if (lv_display_flush_is_last(disp)) {
+        s_fb_panel->setDrawBufferIndex(s_draw_idx);
+        M5.Display.startWrite();
+        if (s_full_frames > 0 || s_cur_full || s_prev_full) {
+            push_rect(0, 0, SCR_W - 1, SCR_H - 1);          /* whole screen */
+        } else {
+            for (int i = 0; i < s_cur_n; i++)
+                push_rect(s_cur[i].x1, s_cur[i].y1, s_cur[i].x2, s_cur[i].y2);
+            for (int i = 0; i < s_prev_n; i++)
+                push_rect(s_prev[i].x1, s_prev[i].y1, s_prev[i].x2, s_prev[i].y2);
+        }
+        M5.Display.endWrite();
+
+        /* Flush the drawn pixels from CPU cache to PSRAM before the swap. */
+        void *fb = s_fb_panel->getBuffer(s_draw_idx);
+        if (fb) esp_cache_msync(fb, FB_BYTES,
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+
+        /* Swap the finished buffer in at the frame boundary (waits for vsync). */
+        if (s_fb_panel->setVisibleBufferIndex(s_draw_idx))
+            s_draw_idx ^= 1;
+        if (s_full_frames > 0) s_full_frames--;
+
+        if (s_cur_full) { s_prev_full = true; s_prev_n = 0; }
+        else {
+            s_prev_full = false; s_prev_n = s_cur_n;
+            for (int i = 0; i < s_cur_n; i++) s_prev[i] = s_cur[i];
+        }
+        s_cur_n = 0; s_cur_full = false;
+    }
+
     lv_display_flush_ready(disp);
 }
 
@@ -451,8 +525,20 @@ static void seed_rtc_if_unset(void) {
 
 void setup(void) {
     auto cfg = M5.config();
+    /* Ask the DSI panel for two frame buffers BEFORE init so we can page-flip
+     * (tear-free). Only changes buffer allocation -- M5.begin still brings up
+     * power/charger, the C6 link, touch and RTC exactly as before. */
+    M5.Display.setBufferCount(2);
     M5.begin(cfg);              /* panel + touch + power (charger on) + RTC/IMU */
     M5.Display.setRotation(ROTATION);
+
+    /* Enable page-flip only if two buffers were actually allocated. The driver
+     * zeroes the buffers, and the first presents push the whole screen, so no
+     * manual clear is needed. */
+    {
+        auto *p = (lgfx::Panel_FrameBufferBase *)M5.Display.getPanel();
+        if (p && p->getBufferCount() >= 2) s_fb_panel = p;
+    }
     prefs.begin("anastasia", true);
     M5.Display.setBrightness((uint8_t)prefs.getInt("bri", 160));
     g_wifi_on  = prefs.getBool("wifi_on", false);
