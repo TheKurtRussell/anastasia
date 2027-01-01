@@ -44,6 +44,7 @@ void anastasia_host_sysinfo(anastasia_sysinfo_t *o) {
     o->flash_size = 16u * 1048576; o->chip = "ESP32-P4";
     o->cpu_mhz = 360; o->cores = 2; o->uptime_s = 183;
 }
+void *anastasia_host_alloc(size_t n) { return malloc(n); }
 static int sim_bri = 160; static bool sim_wifi_on = false, sim_air = false, sim_rot = false;
 void anastasia_host_set_brightness(int b) { sim_bri = b; }
 int anastasia_host_get_brightness(void) { return sim_bri; }
@@ -113,12 +114,21 @@ static int press_keys(lv_display_t *d, const char *keys, const char *want)
 {
     char buf[1024]; snprintf(buf, sizeof(buf), "%s", keys);
     for (char *k = strtok(buf, " "); k; k = strtok(NULL, " ")) {
-        lv_obj_t *b = find_btn(lv_screen_active(), strcmp(k, "BK") ? k : LV_SYMBOL_BACKSPACE);
+        int x, y, x2, y2;
+        if (sscanf(k, "@%d,%d:%d,%d", &x, &y, &x2, &y2) == 4) {          /* drag */
+            g_click = true;
+            for (int i = 0; i <= 10; i++) { g_pt.x = x + (x2 - x) * i / 10; g_pt.y = y + (y2 - y) * i / 10; pump(3); }
+            g_click = false; pump(4); continue;
+        }
+        if (sscanf(k, "@%d,%d", &x, &y) == 2) { tap(d, x, y); pump(4); continue; }
+        lv_obj_t *b = find_btn(lv_screen_active(), !strcmp(k, "BK") ? LV_SYMBOL_BACKSPACE : !strcmp(k, "Calculator") ? LV_SYMBOL_LEFT "  Calculator" : !strcmp(k, "Home") ? LV_SYMBOL_LEFT "  Home" : k);
         if (!b) { printf("FAIL no key '%s'\n", k); return 1; }
         lv_area_t a; lv_obj_get_coords(b, &a);
         tap(d, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
     }
-    pump(10); g_nlbl = 0; find_display(lv_screen_active());
+    pump(10);
+    if (want && !strcmp(want, "GRAPH")) return 0;
+    g_nlbl = 0; find_display(lv_screen_active());
     if (!g_nlbl) { printf("FAIL no display\n"); return 1; }
     lv_area_t e, r, c; lv_obj_get_coords(g_lbl[0], &e); lv_obj_get_coords(g_lbl[1], &r);
     lv_obj_get_content_coords(lv_obj_get_parent(g_lbl[0]), &c);

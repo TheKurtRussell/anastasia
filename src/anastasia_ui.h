@@ -13,6 +13,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -36,6 +37,9 @@ typedef struct {
 } anastasia_sysinfo_t;
 
 void anastasia_host_sysinfo(anastasia_sysinfo_t *out);
+
+/* Large buffer (PSRAM on the device); release with free(). NULL if none. */
+void *anastasia_host_alloc(size_t bytes);
 
 /* Wall-clock date/time passed between the UI and the host. */
 typedef struct {

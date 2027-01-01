@@ -61,6 +61,8 @@ static void show_set_time(void);
 static void show_wifi(void);
 static void show_dashboard(void);
 static void show_calculator(void);
+static void calc_build(void);
+static void show_graph(void);
 static void dashboard_refresh(void);
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
@@ -379,6 +381,8 @@ static bool      s_calc_deg = true;   /* trig in degrees */
 /* ---- recursive-descent evaluator --------------------------------------- */
 static const char *s_ep;              /* parse cursor */
 static bool        s_eok;             /* parse still valid */
+static double      s_px;              /* value of x */
+static int         s_pdepth;          /* nesting guard: the device stack is small */
 static double parse_expr(void);
 
 static void p_sp(void) { while (*s_ep == ' ') s_ep++; }
@@ -386,7 +390,12 @@ static void p_sp(void) { while (*s_ep == ' ') s_ep++; }
 static double p_primary(void)
 {
     p_sp();
-    if (*s_ep == '(') { s_ep++; double v = parse_expr(); p_sp(); if (*s_ep == ')') s_ep++; else if (*s_ep) s_eok = false; return v; }
+    if (*s_ep == '(') {
+        if (s_pdepth >= 24) { s_eok = false; return 0; }
+        s_ep++; s_pdepth++; double v = parse_expr(); s_pdepth--; p_sp();
+        if (*s_ep == ')') s_ep++; else if (*s_ep) s_eok = false;
+        return v;
+    }
     if (!strncmp(s_ep, "asin", 4)) { s_ep += 4; double a = p_primary(); return s_calc_deg ? asin(a) * 180.0 / M_PI : asin(a); }
     if (!strncmp(s_ep, "acos", 4)) { s_ep += 4; double a = p_primary(); return s_calc_deg ? acos(a) * 180.0 / M_PI : acos(a); }
     if (!strncmp(s_ep, "atan", 4)) { s_ep += 4; double a = p_primary(); return s_calc_deg ? atan(a) * 180.0 / M_PI : atan(a); }
@@ -398,30 +407,48 @@ static double p_primary(void)
     if (!strncmp(s_ep, "ln",   2)) { s_ep += 2; return log(p_primary()); }
     if (!strncmp(s_ep, "pi",   2)) { s_ep += 2; return M_PI; }
     if (*s_ep == 'e') { s_ep++; return M_E; }
-    char *end; double v = strtod(s_ep, &end);
-    if (end == s_ep) { s_eok = false; return 0; }
-    s_ep = end; return v;
+    if (*s_ep == 'x') { s_ep++; return s_px; }
+    /* Number. Only a capital E is an exponent (as calc_fmt writes it), so that
+     * "2e+3" means 2*e + 3; and "0x" must not be read as hexadecimal. */
+    size_t n = strspn(s_ep, "0123456789."), k = n;
+    if (n && s_ep[n] == 'E') { k++; if (s_ep[k] == '+' || s_ep[k] == '-') k++; k += strspn(s_ep + k, "0123456789"); }
+    char num[48], *end;
+    if (!n || k >= sizeof(num)) { s_eok = false; return 0; }
+    memcpy(num, s_ep, k); num[k] = 0;
+    double v = strtod(num, &end);
+    if (*end) { s_eok = false; return 0; }
+    s_ep += k; return v;
 }
 
 static double p_unary(void);
 static double p_power(void)
 {
     double b = p_primary(); p_sp();
-    if (*s_ep == '^') { s_ep++; return pow(b, p_unary()); }   /* right assoc */
+    if (*s_ep == '^') {                                        /* right assoc */
+        if (s_pdepth >= 24) { s_eok = false; return 0; }
+        s_ep++; s_pdepth++; double e = p_unary(); s_pdepth--;
+        return pow(b, e);
+    }
     return b;
 }
 static double p_unary(void)
 {
     p_sp();
-    if (*s_ep == '-') { s_ep++; return -p_unary(); }
-    if (*s_ep == '+') { s_ep++; return  p_unary(); }
+    if (*s_ep == '-' || *s_ep == '+') {
+        bool neg = false;
+        for (; *s_ep == '-' || *s_ep == '+'; s_ep++) neg ^= *s_ep == '-';
+        double v = p_power(); return neg ? -v : v;
+    }
     return p_power();
 }
 static double p_term(void)
 {
     double v = p_unary(); p_sp();
-    while (*s_ep == '*' || *s_ep == '/') {
-        char op = *s_ep++; double r = p_unary();
+    /* "2x", "2pi", "3(x+1)", "(a)(b)": a missing operator means multiply. */
+    while (*s_ep == '*' || *s_ep == '/' || *s_ep == '(' || (*s_ep >= 'a' && *s_ep <= 'z')) {
+        bool implied = *s_ep != '*' && *s_ep != '/';
+        char op = implied ? '*' : *s_ep++; double r = implied ? p_power() : p_unary();
+        if (!s_eok) return 0;
         if (op == '*') v *= r; else v = (r != 0.0) ? v / r : NAN;
         p_sp();
     }
@@ -437,19 +464,27 @@ static double parse_expr(void)
     }
     return v;
 }
-static bool calc_eval(const char *expr, double *out)
+/* False only if the text is not a valid expression; *out may be NAN/INF. */
+static bool calc_fx(const char *expr, double x, double *out)
 {
     if (!expr[0]) return false;
-    s_ep = expr; s_eok = true;
-    double v = parse_expr(); p_sp();
-    if (!s_eok || *s_ep != 0 || isnan(v) || isinf(v)) return false;
-    *out = v; return true;
+    s_ep = expr; s_eok = true; s_px = x; s_pdepth = 0;
+    *out = parse_expr(); p_sp();
+    return s_eok && *s_ep == 0;
+}
+static bool calc_has_x(void) { return strchr(s_expr, 'x') != NULL; }
+static bool calc_eval(const char *expr, double *out)
+{
+    return !strchr(expr, 'x') && calc_fx(expr, 0, out) && isfinite(*out);
 }
 
 static void calc_fmt(double v, char *out, size_t n)
 {
     if (fabs(v) < 1e15 && v == (double)(long long)v) snprintf(out, n, "%lld", (long long)v);
-    else snprintf(out, n, "%.10g", v);
+    else {
+        snprintf(out, n, "%.10g", v);
+        char *e = strchr(out, 'e'); if (e) *e = 'E';   /* lower-case e is the constant */
+    }
 }
 
 /* ---- input + display --------------------------------------------------- */
@@ -492,17 +527,34 @@ static void calc_backspace(void)
     if (n) s_expr[n - 1] = 0;
 }
 
+/* Live answer under the chain; a function of x points at the Graph key. */
+static void calc_preview(void)
+{
+    double v;
+    s_result[0] = 0;
+    if (calc_has_x()) { if (calc_fx(s_expr, 1, &v)) strcpy(s_result, "f(x)"); }
+    else if (calc_eval(s_expr, &v)) calc_fmt(v, s_result, sizeof(s_result));
+}
+
 static void calc_input(const char *tok)
 {
     if (!strcmp(tok, "DEG")) {
         s_calc_deg = !s_calc_deg;
         if (s_degbtn_label) lv_label_set_text(s_degbtn_label, s_calc_deg ? "DEG" : "RAD");
-        double v; if (s_expr[0] && calc_eval(s_expr, &v)) calc_fmt(v, s_result, sizeof(s_result));
+        if (!s_calc_committed || strcmp(s_result, "Error")) calc_preview();
         calc_refresh(); return;
     }
     if (!strcmp(tok, "C")) { s_expr[0] = 0; s_result[0] = 0; s_calc_committed = false; calc_refresh(); return; }
+    if (!strcmp(tok, "GRAPH")) {
+        double v;
+        if (calc_fx(s_expr, 1, &v)) { show_graph(); return; }
+        strcpy(s_result, s_expr[0] ? "Error" : "Try x^2"); s_calc_committed = s_expr[0] != 0;
+        calc_refresh(); return;
+    }
     if (!strcmp(tok, "=")) {
         double v;
+        if (!s_expr[0]) return;
+        if (calc_has_x() && calc_fx(s_expr, 1, &v)) { show_graph(); return; }
         if (calc_eval(s_expr, &v)) calc_fmt(v, s_result, sizeof(s_result));
         else strcpy(s_result, "Error");
         s_calc_committed = true; calc_refresh(); return;
@@ -520,9 +572,7 @@ static void calc_input(const char *tok)
         if (strlen(s_expr) + strlen(tok) < sizeof(s_expr) - 1) strcat(s_expr, tok);
     }
     s_calc_committed = false;
-    double v;
-    if (s_expr[0] && calc_eval(s_expr, &v)) calc_fmt(v, s_result, sizeof(s_result));
-    else s_result[0] = 0;
+    calc_preview();
     calc_refresh();
 }
 
@@ -547,9 +597,21 @@ static lv_obj_t *calc_button(lv_obj_t *grid, const char *label, const char *toke
 
 static void show_calculator(void)
 {
+    s_expr[0] = 0; s_result[0] = 0; s_calc_committed = false;
+    calc_build();
+}
+
+/* Build the screen around the current expression (kept when back from a graph). */
+static void calc_build(void)
+{
     clear_content();
     lv_obj_t *bk = back_button(s_content);
-    s_expr[0] = 0; s_result[0] = 0; s_calc_committed = false;
+    if (!s_calc_committed) calc_preview();
+
+    /* Graph key, under Home */
+    lv_obj_t *gb = lv_obj_get_parent(calc_button(s_content, "Graph", "GRAPH", theme()->accent));
+    lv_obj_set_size(gb, 168, 52);
+    lv_obj_align(gb, LV_ALIGN_TOP_LEFT, 0, 84);
 
     /* Two-line display. Each line has its own row: 32px chain + 54px answer in
      * a 136px card with 16px padding (104px inside), so they cannot overlap. */
@@ -599,12 +661,359 @@ static void show_calculator(void)
 
     calc_button(grid, "pi", "pi", fn); calc_button(grid, "e", "e", fn);
     calc_button(grid, "^", "^", fn);
-    lv_obj_t *zero = calc_button(grid, "0", "0", num);
-    lv_obj_set_width(lv_obj_get_parent(zero), 156 * 2 + 12);   /* double-width 0 */
-    calc_button(grid, ".", ".", num); calc_button(grid, "=", "=", op);
+    calc_button(grid, "0", "0", num); calc_button(grid, ".", ".", num);
+    calc_button(grid, "x", "x", fn);  calc_button(grid, "=", "=", op);
 
     calc_refresh();
     lv_obj_move_foreground(bk);   /* keep Back tappable above everything */
+}
+
+/* ----------------------------------------------------------------------------
+ * Graph  (plots y = f(x) for the calculator's current expression)
+ * Drag to pan, -/+ to zoom, Reset to refit, tap to read a point.
+ *
+ * Pixels go straight into an RGB565 canvas. f() is sampled once per pixel
+ * column and cached: a drag moves the view by whole columns, so only the newly
+ * exposed ones are evaluated (the parser runs on software doubles).
+ * -------------------------------------------------------------------------- */
+#define GW 1240
+#define GH 560
+
+static lv_obj_t   *s_gr_canvas, *s_gr_read;
+static uint16_t   *s_gr_px;            /* GW*GH pixels, then y cache, then scratch */
+static double     *s_gr_y, *s_gr_tmp;  /* f at each column; NAN = undefined */
+static lv_timer_t *s_gr_timer;
+static long long   s_gr_ox, s_gr_cox;  /* world column at the left edge: view, cache */
+static bool        s_gr_cached, s_gr_dirty;
+static double      s_gr_ux, s_gr_uy;   /* units per pixel */
+static double      s_gr_top;           /* y at the top edge */
+static bool        s_gr_degx;          /* x axis is in degrees */
+static bool        s_gr_trace; static double s_gr_tx;
+static lv_point_t  s_gr_down, s_gr_last; static bool s_gr_moved;
+
+static double graph_f(double x)
+{
+    double y;
+    return (calc_fx(s_expr, x, &y) && isfinite(y)) ? y : NAN;
+}
+
+static void graph_sample(void)
+{
+    long long d = s_gr_ox - s_gr_cox;
+    int from = 0, to = GW;
+    if (s_gr_cached && d > -GW && d < GW) {
+        if (d > 0)      { memmove(s_gr_y, s_gr_y + d, (size_t)(GW - d) * sizeof(double)); from = (int)(GW - d); }
+        else if (d < 0) { memmove(s_gr_y - d, s_gr_y, (size_t)(GW + d) * sizeof(double)); to = (int)-d; }
+        else            to = 0;
+    }
+    for (int i = from; i < to; i++) s_gr_y[i] = graph_f((double)(s_gr_ox + i) * s_gr_ux);
+    s_gr_cox = s_gr_ox; s_gr_cached = true;
+}
+
+static int cmp_dbl(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+/* Default view: x = -10..10 (-360..360 for trig in degrees), y fitted to the
+ * curve. Poles (tan, 1/x) would flatten everything else, so when the extremes
+ * dwarf the middle 90% of the curve, fit to that instead. */
+static void graph_reset(void)
+{
+    s_gr_degx = s_calc_deg && (strstr(s_expr, "sin(") || strstr(s_expr, "cos(") || strstr(s_expr, "tan("))
+                && !strstr(s_expr, "asin(") && !strstr(s_expr, "acos(") && !strstr(s_expr, "atan(");
+    s_gr_ux = (s_gr_degx ? 720.0 : 20.0) / GW;
+    s_gr_ox = -GW / 2;
+    s_gr_cached = false; s_gr_trace = false;
+    graph_sample();
+
+    int n = 0;
+    for (int i = 0; i < GW; i++) if (!isnan(s_gr_y[i])) s_gr_tmp[n++] = s_gr_y[i];
+    double lo = -5, hi = 5;
+    if (n) {
+        qsort(s_gr_tmp, (size_t)n, sizeof(double), cmp_dbl);
+        lo = s_gr_tmp[0]; hi = s_gr_tmp[n - 1];
+        double a = s_gr_tmp[n / 20], b = s_gr_tmp[n - 1 - n / 20];
+        if (b > a && hi - lo > 4 * (b - a)) { lo = a; hi = b; }
+        double span = hi - lo, big = fmax(fabs(lo), fabs(hi));
+        if (span <= big * 1e-9) { span = big > 0 ? big : 2; lo -= span / 2; hi += span / 2; }
+        if (lo > 0 && lo < span) lo = 0;          /* keep the x axis in view when close */
+        if (hi < 0 && -hi < span) hi = 0;
+        double pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
+    }
+    s_gr_uy = (hi - lo) / GH; s_gr_top = hi;
+    s_gr_dirty = true;
+}
+
+static double graph_step(double upp, double min_px, bool deg)
+{
+    double want = upp * min_px;
+    if (deg) {
+        static const double D[] = { 15, 30, 45, 90, 180, 360 };
+        if (want > 10) for (int i = 0; i < 6; i++) if (D[i] >= want) return D[i];
+    }
+    double p = pow(10, floor(log10(want)));
+    return want <= p ? p : want <= 2 * p ? 2 * p : want <= 5 * p ? 5 * p : 10 * p;
+}
+
+static void graph_num(double v, double step, char *out, size_t n)
+{
+    int dec = step >= 1 ? 0 : (int)ceil(-log10(step) - 1e-9);
+    if (fabs(v) >= 1e6 || dec > 6) snprintf(out, n, "%.6g", v);
+    else snprintf(out, n, "%.*f", dec, v);
+}
+
+/* Blend c over a pixel, a = 0..1 (soft curve edges). */
+static inline void gr_blend(int x, int y, uint16_t c, float a)
+{
+    if (y < 0 || y >= GH || x < 0 || x >= GW || a <= 0) return;
+    uint16_t *p = &s_gr_px[y * GW + x], o = *p;
+    if (a >= 1) { *p = c; return; }
+    int k = (int)(a * 32);
+    int r = (o >> 11) + ((((c >> 11) - (o >> 11)) * k) >> 5);
+    int g = ((o >> 5) & 63) + (((((c >> 5) & 63) - ((o >> 5) & 63)) * k) >> 5);
+    int b = (o & 31) + ((((c & 31) - (o & 31)) * k) >> 5);
+    *p = (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+/* Pixel row of sample i; NAN when undefined or off the ends. */
+static float gr_row(int i)
+{
+    if (i < 0 || i >= GW || isnan(s_gr_y[i])) return NAN;
+    double r = (s_gr_top - s_gr_y[i]) / s_gr_uy;
+    return (float)(r < -1e6 ? -1e6 : r > 1e6 ? 1e6 : r);
+}
+
+/* Should samples i and i+1 be joined? A tall jump is only a real line if f at
+ * the midpoint lies between them; across a pole (tan, 1/x) it does not. */
+static bool gr_joined(int i, float a, float b)
+{
+    if (isnan(a) || isnan(b)) return false;
+    if ((a < 0 && b < 0) || (a >= GH && b >= GH)) return false;
+    if (fabsf(a - b) < 40) return true;
+    double m = graph_f(((double)(s_gr_ox + i) + 0.5) * s_gr_ux), y0 = s_gr_y[i], y1 = s_gr_y[i + 1];
+    return !isnan(m) && m >= fmin(y0, y1) && m <= fmax(y0, y1);
+}
+
+static void graph_label(lv_layer_t *ly, char *txt, int x, int y, lv_text_align_t al)
+{
+    lv_draw_label_dsc_t d; lv_draw_label_dsc_init(&d);
+    d.color = lv_color_hex(theme()->muted); d.font = LV_FONT_DEFAULT;
+    d.text = txt; d.text_local = 1; d.align = al;
+    lv_area_t a = { x, y, x + 89, y + 17 };
+    lv_draw_label(ly, &d, &a);
+}
+
+static void graph_render(void)
+{
+    graph_sample();
+    const lv_color_t cbg = lv_color_hex(theme()->bg), cmu = lv_color_hex(theme()->muted);
+    const uint16_t bg   = lv_color_to_u16(cbg);
+    const uint16_t grid = lv_color_to_u16(lv_color_mix(cmu, cbg, 50));
+    const uint16_t axis = lv_color_to_u16(lv_color_mix(cmu, cbg, 190));
+    const uint16_t line = lv_color_to_u16(lv_color_hex(theme()->accent));
+    const uint16_t mark = lv_color_to_u16(lv_color_hex(theme()->text));
+
+    for (int i = 0; i < GW * GH; i++) s_gr_px[i] = bg;
+
+    const double sx = graph_step(s_gr_ux, 90, s_gr_degx), sy = graph_step(s_gr_uy, 60, false);
+    const double x0 = (double)s_gr_ox * s_gr_ux, ybot = s_gr_top - GH * s_gr_uy;
+    const long long kx = (long long)ceil(x0 / sx), ky = (long long)ceil(ybot / sy);
+    #define GR_PX(k) ((int)lround((double)(k) * sx / s_gr_ux - (double)s_gr_ox))
+    #define GR_PY(k) ((int)lround((s_gr_top - (double)(k) * sy) / s_gr_uy))
+
+    for (long long k = kx; ; k++) {
+        int px = GR_PX(k); if (px >= GW) break;
+        if (px >= 0) for (int y = 0; y < GH; y++) s_gr_px[y * GW + px] = k ? grid : axis;
+    }
+    for (long long k = ky; ; k++) {
+        int py = GR_PY(k); if (py < 0) break;
+        if (py < GH) for (int x = 0; x < GW; x++) if (!k || s_gr_px[py * GW + x] == bg) s_gr_px[py * GW + x] = k ? grid : axis;
+    }
+
+    /* Curve: each column covers the span to halfway toward its neighbours,
+     * thickened by slope so steep and flat parts look equally wide. */
+    float prev = NAN, cur = gr_row(0); bool jl = false;
+    for (int i = 0; i < GW; i++) {
+        float next = gr_row(i + 1);
+        bool jr = i + 1 < GW && gr_joined(i, cur, next);
+        if (!isnan(cur)) {
+            float ml = jl ? fabsf(cur - prev) : 0, mr = jr ? fabsf(next - cur) : 0;
+            float m = fminf(ml, mr), half = 1.6f * sqrtf(1 + m * m);
+            float lo = cur, hi = cur;
+            if (jl) { float h = (cur + prev) / 2; lo = fminf(lo, h); hi = fmaxf(hi, h); }
+            if (jr) { float h = (cur + next) / 2; lo = fminf(lo, h); hi = fmaxf(hi, h); }
+            lo -= half; hi += half;
+            if (hi > 0 && lo < GH) {
+                int a = lo < 0 ? 0 : (int)lo, b = hi >= GH ? GH - 1 : (int)hi;
+                for (int y = a; y <= b; y++)
+                    gr_blend(i, y, line, fminf(hi, y + 1.0f) - fmaxf(lo, (float)y));
+            }
+        }
+        prev = cur; cur = next; jl = jr;
+    }
+
+    /* Tapped point */
+    if (s_gr_trace) {
+        double ty = graph_f(s_gr_tx);
+        double mx = s_gr_tx / s_gr_ux - (double)s_gr_ox, my = (s_gr_top - ty) / s_gr_uy;
+        if (!isnan(ty) && mx > -12 && mx < GW + 12 && my > -12 && my < GH + 12)
+            for (int y = (int)my - 10; y <= (int)my + 10; y++)
+                for (int x = (int)mx - 10; x <= (int)mx + 10; x++) {
+                    float r = hypotf((float)(x - mx), (float)(y - my));
+                    gr_blend(x, y, line, 9.5f - r); gr_blend(x, y, mark, 6.0f - r);
+                }
+    }
+
+    /* Axis numbers follow the axes, pinned to the edge when an axis is off screen. */
+    lv_layer_t ly; lv_canvas_init_layer(s_gr_canvas, &ly);
+    char buf[32];
+    int ax = (int)fmax(-1e6, fmin(1e6, (double)-s_gr_ox));
+    int ay = (int)fmax(-1e6, fmin(1e6, s_gr_top / s_gr_uy));
+    int ly_y = ay + 5 < 2 ? 2 : ay + 5 > GH - 20 ? GH - 20 : ay + 5;
+    bool left = ax + 6 > GW - 96;
+    int ly_x = left ? GW - 96 : ax + 6 < 6 ? 6 : ax + 6;
+    for (long long k = kx; ; k++) {
+        int px = GR_PX(k); if (px >= GW) break;
+        if (!k || px < 24 || px > GW - 24) continue;
+        graph_num((double)k * sx, sx, buf, sizeof(buf)); graph_label(&ly, buf, px - 45, ly_y, LV_TEXT_ALIGN_CENTER);
+    }
+    for (long long k = ky; ; k++) {
+        int py = GR_PY(k); if (py < 0) break;
+        if (!k || py < 12 || py > GH - 12 || abs(py + 1 - (ly_y + 9)) < 20) continue;
+        graph_num((double)k * sy, sy, buf, sizeof(buf));
+        graph_label(&ly, buf, ly_x, py - 8, left ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT);
+    }
+    lv_canvas_finish_layer(s_gr_canvas, &ly);
+    lv_obj_invalidate(s_gr_canvas);
+
+    /* Readout */
+    bool any = false;
+    for (int i = 0; i < GW && !any; i++) any = !isnan(s_gr_y[i]);
+    if (s_gr_trace) {
+        char xs[32], ys[32], r[80];
+        calc_fmt(s_gr_tx, xs, sizeof(xs));
+        double ty = graph_f(s_gr_tx);
+        if (fabs(ty) < s_gr_uy * 1e-6) ty = 0;                /* sin(180) etc. */
+        if (isnan(ty)) strcpy(ys, "undefined"); else snprintf(ys, sizeof(ys), "%.6g", ty);
+        snprintf(r, sizeof(r), "x = %s     y = %s", xs, ys);
+        lv_label_set_text(s_gr_read, r);
+    } else lv_label_set_text(s_gr_read, any ? "Tap the graph to read a point" : "No points in this view");
+}
+
+/* One redraw per tick at most, however many touch samples arrive. */
+static void graph_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (s_gr_dirty) { s_gr_dirty = false; graph_render(); }
+}
+
+static void graph_tap(int px)
+{
+    double x = (double)(s_gr_ox + px) * s_gr_ux;
+    double step = graph_step(s_gr_ux, 90, s_gr_degx), near = round(x / step) * step;
+    if (fabs(x - near) < 12 * s_gr_ux) x = near;              /* snap to grid lines */
+    else { double q = pow(10, floor(log10(s_gr_ux * 2))); x = round(x / q) * q; }
+    s_gr_tx = x; s_gr_trace = true; s_gr_dirty = true;
+}
+
+static void graph_touch_cb(lv_event_t *e)
+{
+    lv_indev_t *in = lv_indev_active(); if (!in) return;
+    lv_point_t p; lv_indev_get_point(in, &p);
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_PRESSED) { s_gr_down = s_gr_last = p; s_gr_moved = false; }
+    else if (c == LV_EVENT_PRESSING) {
+        if (!s_gr_moved && abs(p.x - s_gr_down.x) < 12 && abs(p.y - s_gr_down.y) < 12) return;
+        s_gr_moved = true;
+        if (p.x == s_gr_last.x && p.y == s_gr_last.y) return;
+        s_gr_ox  -= p.x - s_gr_last.x;
+        s_gr_top += (p.y - s_gr_last.y) * s_gr_uy;
+        s_gr_last = p; s_gr_dirty = true;
+    } else if (c == LV_EVENT_RELEASED && !s_gr_moved) {
+        lv_area_t a; lv_obj_get_coords(s_gr_canvas, &a);
+        graph_tap(s_gr_down.x - a.x1);
+    }
+}
+
+static void graph_zoom_cb(lv_event_t *e)
+{
+    intptr_t dir = (intptr_t)lv_event_get_user_data(e);
+    if (!dir) { graph_reset(); return; }
+    double f = dir > 0 ? 0.5 : 2.0;
+    if (s_gr_ux * f < 1e-7 || s_gr_ux * f > 1e5 || s_gr_uy * f < 1e-12 || s_gr_uy * f > 1e30) return;
+    double cx = (double)(s_gr_ox + GW / 2) * s_gr_ux, cy = s_gr_top - GH / 2 * s_gr_uy;
+    s_gr_ux *= f; s_gr_uy *= f;
+    s_gr_ox  = llround(cx / s_gr_ux) - GW / 2;
+    s_gr_top = cy + GH / 2 * s_gr_uy;
+    s_gr_cached = false; s_gr_dirty = true;
+}
+
+static void graph_delete_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_gr_timer) lv_timer_delete(s_gr_timer);
+    free(s_gr_px);
+    s_gr_timer = NULL; s_gr_px = NULL; s_gr_canvas = s_gr_read = NULL;
+}
+
+static void graph_back_cb(lv_event_t *e) { (void)e; calc_build(); }
+
+static lv_obj_t *graph_button(const char *label, int w, int x, lv_event_cb_t cb, intptr_t arg)
+{
+    lv_obj_t *b = lv_button_create(s_content);
+    lv_obj_set_size(b, w, 60);
+    lv_obj_set_pos(b, x, 6);
+    lv_obj_set_style_bg_color(b, lv_color_hex(theme()->surface), LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(b, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)arg);
+    lv_obj_center(text(b, label, theme()->text, w > 130 ? NULL : &lv_font_montserrat_28));
+    return b;
+}
+
+static void show_graph(void)
+{
+    clear_content();
+    graph_button(LV_SYMBOL_LEFT "  Calculator", 168, 0, graph_back_cb, 0);
+
+    const size_t px = (size_t)GW * GH * 2, ys = GW * sizeof(double);
+    s_gr_px = (uint16_t *)anastasia_host_alloc(px + 2 * ys);
+    if (!s_gr_px) {
+        lv_obj_center(text(s_content, "Not enough memory to draw the graph", theme()->muted, &lv_font_montserrat_28));
+        return;
+    }
+    s_gr_y = (double *)((uint8_t *)s_gr_px + px); s_gr_tmp = s_gr_y + GW;
+
+    lv_obj_t *head = card(s_content);
+    lv_obj_set_size(head, 724, 60);
+    lv_obj_set_pos(head, 180, 6);
+    lv_obj_set_style_pad_all(head, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(head, 16, LV_PART_MAIN);
+    lv_obj_remove_flag(head, LV_OBJ_FLAG_SCROLLABLE);
+    char eq[sizeof(s_expr) + 24];
+    bool trig = strstr(s_expr, "sin(") || strstr(s_expr, "cos(") || strstr(s_expr, "tan(");
+    snprintf(eq, sizeof(eq), "y = %s%s", s_expr, trig ? (s_calc_deg ? "   (degrees)" : "   (radians)") : "");
+    lv_obj_t *l = text(head, eq, theme()->text, NULL);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(l, 690, 18); lv_obj_align(l, LV_ALIGN_TOP_LEFT, 0, -2);
+    lv_obj_set_style_text_color(l, lv_color_hex(theme()->muted), LV_PART_MAIN);
+    s_gr_read = text(head, "", theme()->text, &lv_font_montserrat_28);
+    lv_obj_align(s_gr_read, LV_ALIGN_BOTTOM_LEFT, 0, 4);
+
+    graph_button("-", 92, 916, graph_zoom_cb, -1);
+    graph_button("+", 92, 1020, graph_zoom_cb, 1);
+    graph_button("Reset", 116, 1124, graph_zoom_cb, 0);
+
+    s_gr_canvas = lv_canvas_create(s_content);
+    lv_canvas_set_buffer(s_gr_canvas, s_gr_px, GW, GH, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(s_gr_canvas, 0, 76);
+    lv_obj_add_flag(s_gr_canvas, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_event_cb(s_gr_canvas, graph_touch_cb, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(s_gr_canvas, graph_delete_cb, LV_EVENT_DELETE, NULL);
+
+    graph_reset(); s_gr_dirty = false; graph_render();
+    s_gr_timer = lv_timer_create(graph_timer_cb, 16, NULL);
 }
 
 /* ----------------------------------------------------------------------------

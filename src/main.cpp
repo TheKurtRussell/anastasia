@@ -139,8 +139,19 @@ static drect_t s_pend[NBUF_MAX][MAX_DIRTY];
 static int     s_pend_n[NBUF_MAX]    = { 0, 0, 0 };
 static bool    s_pend_full[NBUF_MAX] = { true, true, true };   /* first paint = full */
 
+static inline bool covers(const drect_t *a, const drect_t *b) {
+    return a->x1 <= b->x1 && a->y1 <= b->y1 && a->x2 >= b->x2 && a->y2 >= b->y2;
+}
+/* Skip areas already covered: redrawing one region every frame (dragging a
+ * graph) otherwise queued it twice per buffer and rotated it twice. */
 static inline void pend_add(int b, const drect_t *r) {
     if (s_pend_full[b]) return;
+    int n = 0;
+    for (int i = 0; i < s_pend_n[b]; i++) {
+        if (covers(&s_pend[b][i], r)) return;
+        if (!covers(r, &s_pend[b][i])) s_pend[b][n++] = s_pend[b][i];
+    }
+    s_pend_n[b] = n;
     if (s_pend_n[b] < MAX_DIRTY) s_pend[b][s_pend_n[b]++] = *r;
     else s_pend_full[b] = true;
 }
@@ -281,6 +292,8 @@ static void temp_task(void *arg) {
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
+
+extern "C" void *anastasia_host_alloc(size_t bytes) { return ps_malloc(bytes); }
 
 extern "C" void anastasia_host_sysinfo(anastasia_sysinfo_t *o) {
     if (!o) return;
@@ -563,6 +576,10 @@ void setup(void) {
     anastasia_host_wifi_get_ssid(ssid, sizeof(ssid));
     if (!g_airplane && ssid[0]) anastasia_host_wifi_connect();
 }
+
+/* LVGL, graph drawing and the calculator's recursive parser share this stack;
+ * the 8 KB default is tight for deeply nested expressions. */
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 void loop(void) {
     /* Apply a time synced by the Wi-Fi task on this (single) RTC-owning thread. */
