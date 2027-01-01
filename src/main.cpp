@@ -65,7 +65,6 @@ static lgfx::Panel_DSI       *s_dsi     = nullptr;   /* set iff page-flip active
 static esp_lcd_panel_handle_t s_panel_h = nullptr;
 static int s_nbuf     = 0;
 static int s_draw_idx = 1;                 /* back buffer (0 is visible at boot) */
-static const size_t FB_BYTES = (size_t)SCR_W * SCR_H * 2;
 static constexpr int PANEL_PW = 720, PANEL_PH = 1280;   /* native panel geometry */
 
 #define NBUF_MAX  3
@@ -116,10 +115,12 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
             else for (int i = 0; i < s_cur_n; i++) pend_add(b, &s_cur[i]);
         }
 
-        /* Draw the back buffer's accumulated dirty from the complete canvas. */
+        const bool full = s_pend_full[s_draw_idx];
         s_dsi->setDrawBufferIndex(s_draw_idx);
+
+        /* Draw this buffer's accumulated dirty from the complete canvas. */
         M5.Display.startWrite();
-        if (s_pend_full[s_draw_idx]) {
+        if (full) {
             push_rect(0, 0, SCR_W - 1, SCR_H - 1);
         } else {
             for (int i = 0; i < s_pend_n[s_draw_idx]; i++) {
@@ -129,13 +130,20 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
         }
         M5.Display.endWrite();
 
-        /* Flush drawn pixels to PSRAM, then queue the swap WITHOUT waiting. */
-        void *fb = s_dsi->getBuffer(s_draw_idx);
-        if (fb) {
-            esp_cache_msync(fb, FB_BYTES,
-                            ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-            esp_lcd_panel_draw_bitmap(s_panel_h, 0, 0, PANEL_PW, PANEL_PH, fb);
+        /* Write back ONLY the changed rows to PSRAM (rotation-aware, cheap) --
+         * flushing the whole buffer every time was the sluggishness. */
+        if (full) {
+            M5.Display.display(0, 0, SCR_W, SCR_H);
+        } else {
+            for (int i = 0; i < s_pend_n[s_draw_idx]; i++) {
+                drect_t *r = &s_pend[s_draw_idx][i];
+                M5.Display.display(r->x1, r->y1, r->x2 - r->x1 + 1, r->y2 - r->y1 + 1);
+            }
         }
+
+        /* Queue the swap WITHOUT waiting for vsync. */
+        esp_lcd_panel_draw_bitmap(s_panel_h, 0, 0, PANEL_PW, PANEL_PH,
+                                  s_dsi->getBuffer(s_draw_idx));
 
         s_pend_n[s_draw_idx] = 0; s_pend_full[s_draw_idx] = false;
         s_draw_idx = (s_draw_idx + 1) % s_nbuf;
@@ -548,7 +556,7 @@ void setup(void) {
      * without waiting for vsync (tear-free + responsive). Only changes buffer
      * allocation -- M5.begin still brings up power/charger, the C6 link, touch
      * and RTC exactly as before. */
-    M5.Display.setBufferCount(3);
+    M5.Display.setBufferCount(2);
     M5.begin(cfg);              /* panel + touch + power (charger on) + RTC/IMU */
     M5.Display.setRotation(ROTATION);
 
