@@ -21,6 +21,7 @@
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>   /* DPI buffers + panel handle */
 #include "esp_lcd_panel_ops.h"                        /* esp_lcd_panel_draw_bitmap */
 #include "esp_cache.h"                                /* cache write-back to PSRAM */
+#include "driver/ppa.h"                               /* hardware rotation engine */
 #include "anastasia_ui.h"
 
 /* ---------------------------------------------------------------------------
@@ -63,12 +64,78 @@ static uint32_t tick_cb(void) { return millis(); }
  * is a full-screen push. Falls back to the single-buffer push if <2 buffers. */
 static lgfx::Panel_DSI       *s_dsi     = nullptr;   /* set iff page-flip active */
 static esp_lcd_panel_handle_t s_panel_h = nullptr;
+static ppa_client_handle_t    s_ppa     = nullptr;  /* hardware rotate client */
+static int s_ppa_dir  = 0;                 /* 1 = PPA 90 is CCW, 2 = CW */
+static bool s_ppa_ok  = false;             /* PPA page-flip path is usable */
 static int s_nbuf     = 0;
 static int s_draw_idx = 1;                 /* back buffer (0 is visible at boot) */
+static const size_t  FB_BYTES  = (size_t)SCR_W * SCR_H * 2;
 static constexpr int PANEL_PW = 720, PANEL_PH = 1280;   /* native panel geometry */
 
 /* TEMP diagnostic: peak present / flip time (us) over the last read window. */
 static volatile uint32_t g_present_us_max = 0, g_flip_us_max = 0;
+
+/* Rotate one LVGL-space region of the landscape canvas into the portrait DSI
+ * frame buffer with the PPA (hardware), placing it at the rotated offset. The
+ * CPU-drawn canvas rows are flushed to PSRAM first (PPA reads PSRAM directly).
+ * Mirrors DECK//OS's ppa_rotate_region; offsets even-aligned for the PPA. */
+static void ppa_rot(int32_t rx1, int32_t ry1, int32_t rx2, int32_t ry2, void *out_fb) {
+    const int32_t W = SCR_W, H = SCR_H;          /* input (landscape) picture */
+    int32_t x0 = rx1 < 0 ? 0 : (rx1 & ~1);
+    int32_t y0 = ry1 < 0 ? 0 : (ry1 & ~1);
+    int32_t x1 = (rx2 | 1) > W - 1 ? W - 1 : (rx2 | 1);
+    int32_t y1 = (ry2 | 1) > H - 1 ? H - 1 : (ry2 | 1);
+    int32_t w = x1 - x0 + 1, h = y1 - y0 + 1;
+
+    uint8_t *in = (uint8_t *)canvas.getBuffer();
+    esp_cache_msync(in + (size_t)y0 * W * 2, (size_t)h * W * 2,
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+
+    ppa_srm_oper_config_t c = {};
+    c.in.buffer         = in;
+    c.in.pic_w          = (uint32_t)W;  c.in.pic_h = (uint32_t)H;
+    c.in.block_w        = (uint32_t)w;  c.in.block_h = (uint32_t)h;
+    c.in.block_offset_x = (uint32_t)x0; c.in.block_offset_y = (uint32_t)y0;
+    c.in.srm_cm         = PPA_SRM_COLOR_MODE_RGB565;
+    c.out.buffer        = out_fb;       c.out.buffer_size = FB_BYTES;
+    c.out.pic_w         = (uint32_t)H;  c.out.pic_h = (uint32_t)W;   /* 720x1280 */
+    /* CCW: (x,y)->(y, W-1-x) ; CW: (x,y)->(H-1-y, x) */
+    c.out.block_offset_x = (uint32_t)(s_ppa_dir == 1 ? y0 : H - y0 - h);
+    c.out.block_offset_y = (uint32_t)(s_ppa_dir == 1 ? W - x0 - w : x0);
+    c.out.srm_cm        = PPA_SRM_COLOR_MODE_RGB565;
+    c.rotation_angle    = PPA_SRM_ROTATION_ANGLE_90;
+    c.scale_x = c.scale_y = 1.0f;
+    c.mode              = PPA_TRANS_MODE_BLOCKING;
+    ppa_do_scale_rotate_mirror(s_ppa, &c);
+}
+
+/* Probe which way the PPA turns a 90-degree rotation so ppa_rot places blocks
+ * correctly (1 = counterclockwise, 2 = clockwise). Mirrors DECK//OS. */
+static int ppa_probe_direction(void) {
+    const size_t sz = 128;
+    uint16_t *in  = (uint16_t *)heap_caps_aligned_calloc(128, 1, sz, MALLOC_CAP_SPIRAM);
+    uint16_t *out = (uint16_t *)heap_caps_aligned_calloc(128, 1, sz, MALLOC_CAP_SPIRAM);
+    int dir = 0;
+    if (in && out) {
+        for (int i = 0; i < 8; i++) in[i] = (uint16_t)(1 + i);   /* (x,y) = 1+x+4y */
+        esp_cache_msync(in, sz, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+        ppa_srm_oper_config_t c = {};
+        c.in.buffer = in;  c.in.pic_w = 4; c.in.pic_h = 2; c.in.block_w = 4; c.in.block_h = 2;
+        c.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+        c.out.buffer = out; c.out.buffer_size = sz; c.out.pic_w = 2; c.out.pic_h = 4;
+        c.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+        c.rotation_angle = PPA_SRM_ROTATION_ANGLE_90;
+        c.scale_x = c.scale_y = 1.0f;
+        c.mode = PPA_TRANS_MODE_BLOCKING;
+        if (ppa_do_scale_rotate_mirror(s_ppa, &c) == ESP_OK) {
+            esp_cache_msync(out, sz, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+            /* CCW: out(0,0)=in(3,0)=4 ; CW: out(0,0)=in(0,1)=5 */
+            dir = out[0] == 4 ? 1 : out[0] == 5 ? 2 : 0;
+        }
+    }
+    heap_caps_free(in); heap_caps_free(out);
+    return dir;
+}
 
 #define NBUF_MAX  3
 #define MAX_DIRTY 12
@@ -78,11 +145,6 @@ static drect_t s_pend[NBUF_MAX][MAX_DIRTY];
 static int     s_pend_n[NBUF_MAX]    = { 0, 0, 0 };
 static bool    s_pend_full[NBUF_MAX] = { true, true, true };   /* first paint = full */
 
-static inline void push_rect(int32_t x1, int32_t y1, int32_t x2, int32_t y2) {
-    M5.Display.setClipRect(x1, y1, x2 - x1 + 1, y2 - y1 + 1);
-    canvas.pushSprite(0, 0);
-    M5.Display.clearClipRect();
-}
 static inline void pend_add(int b, const drect_t *r) {
     if (s_pend_full[b]) return;
     if (s_pend_n[b] < MAX_DIRTY) s_pend[b][s_pend_n[b]++] = *r;
@@ -92,7 +154,7 @@ static inline void pend_add(int b, const drect_t *r) {
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     (void)px_map;
 
-    if (!s_panel_h) {                  /* single-buffer fallback (original path) */
+    if (!s_ppa_ok) {                   /* single-buffer fallback (original path) */
         M5.Display.startWrite();
         M5.Display.setClipRect(area->x1, area->y1,
                                area->x2 - area->x1 + 1, area->y2 - area->y1 + 1);
@@ -119,36 +181,21 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
         }
 
         const uint32_t _t0 = micros();
-        const bool full = s_pend_full[s_draw_idx];
-        s_dsi->setDrawBufferIndex(s_draw_idx);
+        void *out = s_dsi->getBuffer(s_draw_idx);
 
-        /* Draw this buffer's accumulated dirty from the complete canvas. */
-        M5.Display.startWrite();
-        if (full) {
-            push_rect(0, 0, SCR_W - 1, SCR_H - 1);
+        /* Hardware-rotate this buffer's accumulated dirty into the frame buffer. */
+        if (s_pend_full[s_draw_idx]) {
+            ppa_rot(0, 0, SCR_W - 1, SCR_H - 1, out);
         } else {
             for (int i = 0; i < s_pend_n[s_draw_idx]; i++) {
                 drect_t *r = &s_pend[s_draw_idx][i];
-                push_rect(r->x1, r->y1, r->x2, r->y2);
-            }
-        }
-        M5.Display.endWrite();
-
-        /* Write back ONLY the changed rows to PSRAM (rotation-aware, cheap) --
-         * flushing the whole buffer every time was the sluggishness. */
-        if (full) {
-            M5.Display.display(0, 0, SCR_W, SCR_H);
-        } else {
-            for (int i = 0; i < s_pend_n[s_draw_idx]; i++) {
-                drect_t *r = &s_pend[s_draw_idx][i];
-                M5.Display.display(r->x1, r->y1, r->x2 - r->x1 + 1, r->y2 - r->y1 + 1);
+                ppa_rot(r->x1, r->y1, r->x2, r->y2, out);
             }
         }
 
         /* Queue the swap WITHOUT waiting for vsync. */
         const uint32_t _t1 = micros();
-        esp_lcd_panel_draw_bitmap(s_panel_h, 0, 0, PANEL_PW, PANEL_PH,
-                                  s_dsi->getBuffer(s_draw_idx));
+        esp_lcd_panel_draw_bitmap(s_panel_h, 0, 0, PANEL_PW, PANEL_PH, out);
         const uint32_t _t2 = micros();
         if (_t2 - _t0 > g_present_us_max) g_present_us_max = _t2 - _t0;
         if (_t2 - _t1 > g_flip_us_max)    g_flip_us_max    = _t2 - _t1;
@@ -583,7 +630,16 @@ void setup(void) {
             s_panel_h = p->getPanelHandle();
             s_nbuf    = (int)p->getBufferCount();
             if (s_nbuf > NBUF_MAX) s_nbuf = NBUF_MAX;
-            if (!s_panel_h) s_dsi = nullptr;   /* no handle -> fallback */
+
+            /* Register the PPA (hardware rotate) client and learn its direction.
+             * The whole page-flip path is enabled only if every piece is ready;
+             * otherwise flush_cb uses the single-buffer CPU fallback. */
+            ppa_client_config_t pc = {};
+            pc.oper_type = PPA_OPERATION_SRM;
+            if (s_panel_h && ppa_register_client(&pc, &s_ppa) == ESP_OK) {
+                s_ppa_dir = ppa_probe_direction();
+                s_ppa_ok  = (s_ppa_dir != 0);
+            }
         }
     }
     prefs.begin("anastasia", true);
