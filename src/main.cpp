@@ -644,7 +644,11 @@ void setup(void) {
     canvas.setColorDepth(lgfx::rgb565_nonswapped);
     canvas.createSprite(SCR_W, SCR_H);
 
-    setup_calibration();
+    /* Touch calibration DISABLED — testing M5Unified's raw rotated touch
+     * directly (the affine transform stays identity, so read_raw passes
+     * through). Re-enable by uncommenting the call below if taps drift. */
+    (void)setup_calibration;   /* keep referenced so it isn't flagged unused */
+    /* setup_calibration(); */
 
     lv_init();
     lv_tick_set_cb(tick_cb);
