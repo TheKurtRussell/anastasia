@@ -358,126 +358,222 @@ static void show_clock(void)
 }
 
 /* ----------------------------------------------------------------------------
- * Calculator  (self-contained 4-function calc)
+ * Calculator  (expression-based, scientific)
+ * Shows the full expression chain; evaluates with proper precedence via a
+ * small recursive-descent parser (functions, constants, ^, parentheses).
  * -------------------------------------------------------------------------- */
-static char      s_calc_disp[24];     /* current entry / result text */
-static double    s_calc_acc;          /* accumulator */
-static char      s_calc_op;           /* pending operator, 0 = none */
-static bool      s_calc_fresh;        /* next digit starts a new number */
-static lv_obj_t *s_calc_label;
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+#ifndef M_E
+#define M_E 2.71828182845904523536
+#endif
 
-static double calc_val(void) { return atof(s_calc_disp); }
+static char      s_expr[160];         /* the expression being built (the chain) */
+static char      s_result[40];        /* live preview / committed result */
+static bool      s_calc_committed;    /* last action was '=' */
+static bool      s_calc_deg = true;   /* trig in degrees */
+static lv_obj_t *s_expr_label, *s_result_label, *s_degbtn_label;
 
-static void calc_set_num(double v)
+/* ---- recursive-descent evaluator --------------------------------------- */
+static const char *s_ep;              /* parse cursor */
+static bool        s_eok;             /* parse still valid */
+static double parse_expr(void);
+
+static void p_sp(void) { while (*s_ep == ' ') s_ep++; }
+
+static double p_primary(void)
 {
-    if (v == (double)(long long)v && fabs(v) < 1e15)
-        snprintf(s_calc_disp, sizeof(s_calc_disp), "%lld", (long long)v);
-    else
-        snprintf(s_calc_disp, sizeof(s_calc_disp), "%.6g", v);
+    p_sp();
+    if (*s_ep == '(') { s_ep++; double v = parse_expr(); p_sp(); if (*s_ep == ')') s_ep++; else s_eok = false; return v; }
+    if (!strncmp(s_ep, "asin", 4)) { s_ep += 4; double a = p_primary(); return s_calc_deg ? asin(a) * 180.0 / M_PI : asin(a); }
+    if (!strncmp(s_ep, "acos", 4)) { s_ep += 4; double a = p_primary(); return s_calc_deg ? acos(a) * 180.0 / M_PI : acos(a); }
+    if (!strncmp(s_ep, "atan", 4)) { s_ep += 4; double a = p_primary(); return s_calc_deg ? atan(a) * 180.0 / M_PI : atan(a); }
+    if (!strncmp(s_ep, "sqrt", 4)) { s_ep += 4; return sqrt(p_primary()); }
+    if (!strncmp(s_ep, "sin",  3)) { s_ep += 3; double a = p_primary(); return sin(s_calc_deg ? a * M_PI / 180.0 : a); }
+    if (!strncmp(s_ep, "cos",  3)) { s_ep += 3; double a = p_primary(); return cos(s_calc_deg ? a * M_PI / 180.0 : a); }
+    if (!strncmp(s_ep, "tan",  3)) { s_ep += 3; double a = p_primary(); return tan(s_calc_deg ? a * M_PI / 180.0 : a); }
+    if (!strncmp(s_ep, "log",  3)) { s_ep += 3; return log10(p_primary()); }
+    if (!strncmp(s_ep, "ln",   2)) { s_ep += 2; return log(p_primary()); }
+    if (!strncmp(s_ep, "pi",   2)) { s_ep += 2; return M_PI; }
+    if (*s_ep == 'e') { s_ep++; return M_E; }
+    char *end; double v = strtod(s_ep, &end);
+    if (end == s_ep) { s_eok = false; return 0; }
+    s_ep = end; return v;
 }
 
-static void calc_apply(void)
+static double p_unary(void);
+static double p_power(void)
 {
-    double cur = calc_val();
-    switch (s_calc_op) {
-        case '+': s_calc_acc += cur; break;
-        case '-': s_calc_acc -= cur; break;
-        case '*': s_calc_acc *= cur; break;
-        case '/': s_calc_acc = (cur != 0.0) ? s_calc_acc / cur : 0.0; break;
-        default:  s_calc_acc = cur; break;
+    double b = p_primary(); p_sp();
+    if (*s_ep == '^') { s_ep++; return pow(b, p_unary()); }   /* right assoc */
+    return b;
+}
+static double p_unary(void)
+{
+    p_sp();
+    if (*s_ep == '-') { s_ep++; return -p_unary(); }
+    if (*s_ep == '+') { s_ep++; return  p_unary(); }
+    return p_power();
+}
+static double p_term(void)
+{
+    double v = p_unary(); p_sp();
+    while (*s_ep == '*' || *s_ep == '/') {
+        char op = *s_ep++; double r = p_unary();
+        if (op == '*') v *= r; else v = (r != 0.0) ? v / r : NAN;
+        p_sp();
+    }
+    return v;
+}
+static double parse_expr(void)
+{
+    double v = p_term(); p_sp();
+    while (*s_ep == '+' || *s_ep == '-') {
+        char op = *s_ep++; double r = p_term();
+        if (op == '+') v += r; else v -= r;
+        p_sp();
+    }
+    return v;
+}
+static bool calc_eval(const char *expr, double *out)
+{
+    if (!expr[0]) return false;
+    s_ep = expr; s_eok = true;
+    double v = parse_expr(); p_sp();
+    if (!s_eok || *s_ep != 0 || isnan(v) || isinf(v)) return false;
+    *out = v; return true;
+}
+
+static void calc_fmt(double v, char *out, size_t n)
+{
+    if (v == (double)(long long)v && fabs(v) < 1e15) snprintf(out, n, "%lld", (long long)v);
+    else snprintf(out, n, "%.10g", v);
+}
+
+/* ---- input + display --------------------------------------------------- */
+static void calc_refresh(void)
+{
+    if (s_expr_label)   lv_label_set_text(s_expr_label, s_expr[0] ? s_expr : " ");
+    if (s_result_label) {
+        lv_label_set_text(s_result_label, s_result[0] ? s_result : "0");
+        lv_obj_set_style_text_color(s_result_label,
+            lv_color_hex(s_calc_committed ? theme()->text : theme()->muted), 0);
     }
 }
 
-static void calc_input(char t)
+static void calc_input(const char *tok)
 {
-    if (t >= '0' && t <= '9') {
-        if (s_calc_fresh || strcmp(s_calc_disp, "0") == 0) {
-            s_calc_disp[0] = t; s_calc_disp[1] = 0; s_calc_fresh = false;
-        } else if (strlen(s_calc_disp) < 15) {
-            size_t n = strlen(s_calc_disp); s_calc_disp[n] = t; s_calc_disp[n + 1] = 0;
+    if (!strcmp(tok, "DEG")) {
+        s_calc_deg = !s_calc_deg;
+        if (s_degbtn_label) lv_label_set_text(s_degbtn_label, s_calc_deg ? "DEG" : "RAD");
+        double v; if (s_expr[0] && calc_eval(s_expr, &v)) calc_fmt(v, s_result, sizeof(s_result));
+        calc_refresh(); return;
+    }
+    if (!strcmp(tok, "C")) { s_expr[0] = 0; s_result[0] = 0; s_calc_committed = false; calc_refresh(); return; }
+    if (!strcmp(tok, "=")) {
+        double v;
+        if (calc_eval(s_expr, &v)) calc_fmt(v, s_result, sizeof(s_result));
+        else strcpy(s_result, "Error");
+        s_calc_committed = true; calc_refresh(); return;
+    }
+    if (!strcmp(tok, "B")) {
+        if (s_calc_committed) { s_expr[0] = 0; s_result[0] = 0; }
+        else { size_t n = strlen(s_expr); if (n) s_expr[n - 1] = 0; }
+    } else {
+        bool isop = (strlen(tok) == 1 && strchr("+-*/^", tok[0]) != NULL);
+        if (s_calc_committed) {
+            if (isop && s_result[0] && strcmp(s_result, "Error") != 0) strcpy(s_expr, s_result);
+            else s_expr[0] = 0;
         }
-    } else if (t == '.') {
-        if (s_calc_fresh) { strcpy(s_calc_disp, "0."); s_calc_fresh = false; }
-        else if (!strchr(s_calc_disp, '.') && strlen(s_calc_disp) < 14) strcat(s_calc_disp, ".");
-    } else if (t == '+' || t == '-' || t == '*' || t == '/') {
-        if (s_calc_op && !s_calc_fresh) { calc_apply(); calc_set_num(s_calc_acc); }
-        else s_calc_acc = calc_val();
-        s_calc_op = t; s_calc_fresh = true;
-    } else if (t == '=') {
-        if (s_calc_op) { calc_apply(); calc_set_num(s_calc_acc); s_calc_op = 0; }
-        s_calc_fresh = true;
-    } else if (t == 'C') {
-        strcpy(s_calc_disp, "0"); s_calc_acc = 0; s_calc_op = 0; s_calc_fresh = true;
-    } else if (t == 'N') {                 /* +/- negate current entry */
-        calc_set_num(-calc_val());
-    } else if (t == '%') {
-        calc_set_num(calc_val() / 100.0);
-    } else if (t == 'B') {                 /* backspace */
-        size_t n = strlen(s_calc_disp);
-        if (n > 1) s_calc_disp[n - 1] = 0; else strcpy(s_calc_disp, "0");
+        if (strlen(s_expr) + strlen(tok) < sizeof(s_expr) - 1) strcat(s_expr, tok);
     }
-    if (s_calc_label) lv_label_set_text(s_calc_label, s_calc_disp);
+    s_calc_committed = false;
+    double v;
+    if (s_expr[0] && calc_eval(s_expr, &v)) calc_fmt(v, s_result, sizeof(s_result));
+    else s_result[0] = 0;
+    calc_refresh();
 }
 
 static void calc_btn_cb(lv_event_t *e)
 {
-    calc_input((char)(intptr_t)lv_event_get_user_data(e));
+    calc_input((const char *)lv_event_get_user_data(e));
 }
 
-static void calc_button(lv_obj_t *grid, const char *label, char token, uint32_t color)
+static lv_obj_t *calc_button(lv_obj_t *grid, const char *label, const char *token, uint32_t color)
 {
     lv_obj_t *b = lv_button_create(grid);
-    lv_obj_set_size(b, 272, 96);
+    lv_obj_set_size(b, 156, 92);
     lv_obj_set_style_bg_color(b, lv_color_hex(color), LV_PART_MAIN);
     lv_obj_set_style_border_width(b, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(b, 16, LV_PART_MAIN);
+    lv_obj_set_style_radius(b, 14, LV_PART_MAIN);
     lv_obj_set_style_shadow_width(b, 0, LV_PART_MAIN);
-    lv_obj_add_event_cb(b, calc_btn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)token);
+    lv_obj_add_event_cb(b, calc_btn_cb, LV_EVENT_CLICKED, (void *)token);
     lv_obj_t *l = text(b, label, 0xFFFFFF, &lv_font_montserrat_28);
     lv_obj_center(l);
+    return l;
 }
 
 static void show_calculator(void)
 {
     clear_content();
     lv_obj_t *bk = back_button(s_content);
-    strcpy(s_calc_disp, "0"); s_calc_acc = 0; s_calc_op = 0; s_calc_fresh = true;
+    s_expr[0] = 0; s_result[0] = 0; s_calc_committed = false;
 
-    /* Display — same row as Back, filling the space to its right (no overlap). */
+    /* Two-line display: expression chain on top, result below. */
     lv_obj_t *disp = card(s_content);
-    lv_obj_set_size(disp, 1040, 60);
-    lv_obj_align(disp, LV_ALIGN_TOP_RIGHT, 0, 6);
+    lv_obj_set_size(disp, 1040, 96);
+    lv_obj_align(disp, LV_ALIGN_TOP_RIGHT, 0, 4);
     lv_obj_clear_flag(disp, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(disp, LV_OBJ_FLAG_CLICKABLE);
-    s_calc_label = text(disp, "0", theme()->text, &lv_font_montserrat_48);
-    lv_obj_align(s_calc_label, LV_ALIGN_RIGHT_MID, -24, 0);
+    s_expr_label = text(disp, " ", theme()->muted, &lv_font_montserrat_28);
+    lv_label_set_long_mode(s_expr_label, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(s_expr_label, 1000);
+    lv_obj_set_style_text_align(s_expr_label, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(s_expr_label, LV_ALIGN_TOP_RIGHT, -20, 6);
+    s_result_label = text(disp, "0", theme()->text, &lv_font_montserrat_48);
+    lv_obj_align(s_result_label, LV_ALIGN_BOTTOM_RIGHT, -20, -6);
 
-    /* Button grid: 4 columns x 5 rows */
+    /* Scientific keypad: 7 columns x 5 rows. */
     lv_obj_t *grid = lv_obj_create(s_content);
     lv_obj_remove_style_all(grid);
-    lv_obj_set_size(grid, 1168, 552);
-    lv_obj_align(grid, LV_ALIGN_TOP_MID, 0, 76);
+    lv_obj_set_size(grid, 1164, 500);
+    lv_obj_align(grid, LV_ALIGN_TOP_MID, 0, 108);
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_gap(grid, 16, LV_PART_MAIN);
+    lv_obj_set_style_pad_gap(grid, 12, LV_PART_MAIN);
     lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
 
-    const uint32_t fn  = 0x636366;             /* function keys (grey) */
+    const uint32_t fn  = 0x636366;             /* functions / utility (grey) */
     const uint32_t op  = theme()->accent;      /* operators */
     const uint32_t num = theme()->surface;     /* digits */
 
-    calc_button(grid, "C",   'C', fn);  calc_button(grid, "+/-", 'N', fn);
-    calc_button(grid, "%",   '%', fn);  calc_button(grid, "/",   '/', op);
-    calc_button(grid, "7",   '7', num); calc_button(grid, "8",   '8', num);
-    calc_button(grid, "9",   '9', num); calc_button(grid, "x",   '*', op);
-    calc_button(grid, "4",   '4', num); calc_button(grid, "5",   '5', num);
-    calc_button(grid, "6",   '6', num); calc_button(grid, "-",   '-', op);
-    calc_button(grid, "1",   '1', num); calc_button(grid, "2",   '2', num);
-    calc_button(grid, "3",   '3', num); calc_button(grid, "+",   '+', op);
-    calc_button(grid, "0",   '0', num); calc_button(grid, ".",   '.', num);
-    calc_button(grid, LV_SYMBOL_BACKSPACE, 'B', fn);
-    calc_button(grid, "=",   '=', op);
+    s_degbtn_label = calc_button(grid, s_calc_deg ? "DEG" : "RAD", "DEG", fn);
+    calc_button(grid, "(", "(", fn);    calc_button(grid, ")", ")", fn);
+    calc_button(grid, "C", "C", fn);    calc_button(grid, LV_SYMBOL_BACKSPACE, "B", fn);
+    calc_button(grid, "%", "/100", fn); calc_button(grid, "/", "/", op);
 
+    calc_button(grid, "sin", "sin(", fn); calc_button(grid, "cos", "cos(", fn);
+    calc_button(grid, "tan", "tan(", fn);
+    calc_button(grid, "7", "7", num); calc_button(grid, "8", "8", num);
+    calc_button(grid, "9", "9", num); calc_button(grid, "*", "*", op);
+
+    calc_button(grid, "asin", "asin(", fn); calc_button(grid, "acos", "acos(", fn);
+    calc_button(grid, "atan", "atan(", fn);
+    calc_button(grid, "4", "4", num); calc_button(grid, "5", "5", num);
+    calc_button(grid, "6", "6", num); calc_button(grid, "-", "-", op);
+
+    calc_button(grid, "ln", "ln(", fn); calc_button(grid, "log", "log(", fn);
+    calc_button(grid, "sqrt", "sqrt(", fn);
+    calc_button(grid, "1", "1", num); calc_button(grid, "2", "2", num);
+    calc_button(grid, "3", "3", num); calc_button(grid, "+", "+", op);
+
+    calc_button(grid, "pi", "pi", fn); calc_button(grid, "e", "e", fn);
+    calc_button(grid, "^", "^", fn);
+    calc_button(grid, "0", "0", num); calc_button(grid, ".", ".", num);
+    calc_button(grid, "x2", "^2", fn); calc_button(grid, "=", "=", op);
+
+    calc_refresh();
     lv_obj_move_foreground(bk);   /* keep Back tappable above everything */
 }
 
