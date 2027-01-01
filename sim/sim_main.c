@@ -86,6 +86,49 @@ static void tap(lv_display_t *d, int x, int y)
     lv_refr_now(d);
 }
 
+/* Find the button whose label reads `name`. */
+static lv_obj_t *find_btn(lv_obj_t *o, const char *name)
+{
+    if (lv_obj_check_type(o, &lv_label_class) && !strcmp(lv_label_get_text(o), name) &&
+        lv_obj_check_type(lv_obj_get_parent(o), &lv_button_class)) return lv_obj_get_parent(o);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *r = find_btn(lv_obj_get_child(o, i), name);
+        if (r) return r;
+    }
+    return NULL;
+}
+
+static lv_obj_t *g_lbl[2]; static int g_nlbl;
+static void find_display(lv_obj_t *o)      /* the card holding exactly two labels */
+{
+    if (lv_obj_get_child_count(o) == 2 && lv_obj_get_width(o) == 1040) {
+        g_lbl[0] = lv_obj_get_child(o, 0); g_lbl[1] = lv_obj_get_child(o, 1); g_nlbl = 2; return;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o) && !g_nlbl; i++) find_display(lv_obj_get_child(o, i));
+}
+
+/* Tap space-separated keys, then report the display and check its two lines
+ * neither overlap nor leave the card. Optional want = expected answer. */
+static int press_keys(lv_display_t *d, const char *keys, const char *want)
+{
+    char buf[1024]; snprintf(buf, sizeof(buf), "%s", keys);
+    for (char *k = strtok(buf, " "); k; k = strtok(NULL, " ")) {
+        lv_obj_t *b = find_btn(lv_screen_active(), strcmp(k, "BK") ? k : LV_SYMBOL_BACKSPACE);
+        if (!b) { printf("FAIL no key '%s'\n", k); return 1; }
+        lv_area_t a; lv_obj_get_coords(b, &a);
+        tap(d, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+    }
+    pump(10); g_nlbl = 0; find_display(lv_screen_active());
+    if (!g_nlbl) { printf("FAIL no display\n"); return 1; }
+    lv_area_t e, r, c; lv_obj_get_coords(g_lbl[0], &e); lv_obj_get_coords(g_lbl[1], &r);
+    lv_obj_get_content_coords(lv_obj_get_parent(g_lbl[0]), &c);
+    bool fits = e.y2 < r.y1 && e.x1 >= c.x1 && e.y1 >= c.y1 && r.y2 <= c.y2 && r.x1 >= c.x1;
+    const char *got = lv_label_get_text(g_lbl[1]);
+    bool ok = fits && (!want || !strcmp(got, want));
+    printf("%s  [%s] -> [%s]%s\n", ok ? "ok  " : "FAIL", lv_label_get_text(g_lbl[0]), got, fits ? "" : "  LAYOUT");
+    return !ok;
+}
+
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "home";
@@ -111,8 +154,12 @@ int main(int argc, char **argv)
     else if (strcmp(which, "cc") == 0)        anastasia_sim_goto(6);
     else if (strcmp(which, "calc") == 0)      anastasia_sim_goto(7);
     pump(120);
+    if (strcmp(which, "calc") == 0 && argc > 2) {      /* calc "<keys>" [answer] [out-name] */
+        int bad = press_keys(d, argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
+        if (argc <= 4) return bad;
+        which = argv[4];
+    }
     lv_refr_now(d);
-    (void)tap;
 
     char name[64];
     snprintf(name, sizeof(name), "out_%s.ppm", which);

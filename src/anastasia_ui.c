@@ -49,6 +49,7 @@ static char s_wifi_sel_ssid[33];
 static bool s_wifi_filled;
 static lv_obj_t *s_dash_batt, *s_dash_temp, *s_dash_cpu, *s_dash_ram, *s_dash_psram, *s_dash_up;
 static lv_obj_t *s_pages, *s_dots;
+static lv_obj_t *s_expr_label, *s_result_label, *s_degbtn_label;   /* calculator */
 static lv_obj_t *s_cc, *s_cc_wifi, *s_cc_air, *s_cc_rot;   /* control center */
 static int  s_cc_drag_y0;       /* top-edge drag tracking */
 static bool s_cc_drag_armed;
@@ -150,6 +151,7 @@ static void clear_content(void)
     s_wifi_list = s_wifi_scan_lbl = NULL;
     s_dash_batt = s_dash_temp = s_dash_cpu = s_dash_ram = s_dash_psram = s_dash_up = NULL;
     s_pages = s_dots = NULL;
+    s_expr_label = s_result_label = s_degbtn_label = NULL;
     if (s_content) lv_obj_clean(s_content);
 }
 
@@ -373,7 +375,6 @@ static char      s_expr[160];         /* the expression being built (the chain) 
 static char      s_result[40];        /* live preview / committed result */
 static bool      s_calc_committed;    /* last action was '=' */
 static bool      s_calc_deg = true;   /* trig in degrees */
-static lv_obj_t *s_expr_label, *s_result_label, *s_degbtn_label;
 
 /* ---- recursive-descent evaluator --------------------------------------- */
 static const char *s_ep;              /* parse cursor */
@@ -385,7 +386,7 @@ static void p_sp(void) { while (*s_ep == ' ') s_ep++; }
 static double p_primary(void)
 {
     p_sp();
-    if (*s_ep == '(') { s_ep++; double v = parse_expr(); p_sp(); if (*s_ep == ')') s_ep++; else s_eok = false; return v; }
+    if (*s_ep == '(') { s_ep++; double v = parse_expr(); p_sp(); if (*s_ep == ')') s_ep++; else if (*s_ep) s_eok = false; return v; }
     if (!strncmp(s_ep, "asin", 4)) { s_ep += 4; double a = p_primary(); return s_calc_deg ? asin(a) * 180.0 / M_PI : asin(a); }
     if (!strncmp(s_ep, "acos", 4)) { s_ep += 4; double a = p_primary(); return s_calc_deg ? acos(a) * 180.0 / M_PI : acos(a); }
     if (!strncmp(s_ep, "atan", 4)) { s_ep += 4; double a = p_primary(); return s_calc_deg ? atan(a) * 180.0 / M_PI : atan(a); }
@@ -447,19 +448,48 @@ static bool calc_eval(const char *expr, double *out)
 
 static void calc_fmt(double v, char *out, size_t n)
 {
-    if (v == (double)(long long)v && fabs(v) < 1e15) snprintf(out, n, "%lld", (long long)v);
+    if (fabs(v) < 1e15 && v == (double)(long long)v) snprintf(out, n, "%lld", (long long)v);
     else snprintf(out, n, "%.10g", v);
 }
 
 /* ---- input + display --------------------------------------------------- */
+#define CALC_TEXT_W 992     /* usable width inside the display card */
+
+/* Chain on top, answer below. A chain wider than the card keeps its newest end
+ * visible. The answer is blank while the expression is incomplete ("2*8+"). */
 static void calc_refresh(void)
 {
-    if (s_expr_label)   lv_label_set_text(s_expr_label, s_expr[0] ? s_expr : " ");
+    if (s_expr_label) {
+        char shown[sizeof(s_expr) + 4];
+        const char *tail = s_expr;
+        snprintf(shown, sizeof(shown), "%s", tail);
+        lv_point_t sz;
+        for (;;) {
+            lv_text_get_size(&sz, shown, &lv_font_montserrat_28, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (sz.x <= CALC_TEXT_W || !*tail) break;
+            tail++;
+            snprintf(shown, sizeof(shown), "...%s", tail);
+        }
+        lv_label_set_text(s_expr_label, shown);
+    }
     if (s_result_label) {
-        lv_label_set_text(s_result_label, s_result[0] ? s_result : "0");
+        lv_label_set_text(s_result_label, s_result[0] ? s_result : s_expr[0] ? "" : "0");
         lv_obj_set_style_text_color(s_result_label,
             lv_color_hex(s_calc_committed ? theme()->text : theme()->muted), 0);
     }
+}
+
+/* Delete the last key press, so "sin(" goes in one tap rather than four. */
+static void calc_backspace(void)
+{
+    static const char *const MULTI[] = { "asin(", "acos(", "atan(", "sqrt(", "sin(", "cos(",
+                                         "tan(", "log(", "ln(", "/100", "pi" };
+    size_t n = strlen(s_expr);
+    for (size_t i = 0; i < sizeof(MULTI) / sizeof(MULTI[0]); i++) {
+        size_t m = strlen(MULTI[i]);
+        if (n >= m && !strcmp(s_expr + n - m, MULTI[i])) { s_expr[n - m] = 0; return; }
+    }
+    if (n) s_expr[n - 1] = 0;
 }
 
 static void calc_input(const char *tok)
@@ -479,11 +509,12 @@ static void calc_input(const char *tok)
     }
     if (!strcmp(tok, "B")) {
         if (s_calc_committed) { s_expr[0] = 0; s_result[0] = 0; }
-        else { size_t n = strlen(s_expr); if (n) s_expr[n - 1] = 0; }
+        else calc_backspace();
     } else {
-        bool isop = (strlen(tok) == 1 && strchr("+-*/^", tok[0]) != NULL);
+        bool isop = strchr("+-*/^", tok[0]) != NULL;     /* includes ^2 and /100 */
         if (s_calc_committed) {
-            if (isop && s_result[0] && strcmp(s_result, "Error") != 0) strcpy(s_expr, s_result);
+            if (isop && s_result[0] && strcmp(s_result, "Error") != 0)
+                snprintf(s_expr, sizeof(s_expr), (tok[0] == '^' && s_result[0] == '-') ? "(%s)" : "%s", s_result);
             else s_expr[0] = 0;
         }
         if (strlen(s_expr) + strlen(tok) < sizeof(s_expr) - 1) strcat(s_expr, tok);
@@ -503,7 +534,7 @@ static void calc_btn_cb(lv_event_t *e)
 static lv_obj_t *calc_button(lv_obj_t *grid, const char *label, const char *token, uint32_t color)
 {
     lv_obj_t *b = lv_button_create(grid);
-    lv_obj_set_size(b, 156, 92);
+    lv_obj_set_size(b, 156, 88);
     lv_obj_set_style_bg_color(b, lv_color_hex(color), LV_PART_MAIN);
     lv_obj_set_style_border_width(b, 0, LV_PART_MAIN);
     lv_obj_set_style_radius(b, 14, LV_PART_MAIN);
@@ -520,25 +551,23 @@ static void show_calculator(void)
     lv_obj_t *bk = back_button(s_content);
     s_expr[0] = 0; s_result[0] = 0; s_calc_committed = false;
 
-    /* Two-line display: expression chain on top, result below. */
+    /* Two-line display. Each line has its own row: 32px chain + 54px answer in
+     * a 136px card with 16px padding (104px inside), so they cannot overlap. */
     lv_obj_t *disp = card(s_content);
-    lv_obj_set_size(disp, 1040, 96);
-    lv_obj_align(disp, LV_ALIGN_TOP_RIGHT, 0, 4);
+    lv_obj_set_size(disp, 1040, 136);
+    lv_obj_align(disp, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_clear_flag(disp, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(disp, LV_OBJ_FLAG_CLICKABLE);
-    s_expr_label = text(disp, " ", theme()->muted, &lv_font_montserrat_28);
-    lv_label_set_long_mode(s_expr_label, LV_LABEL_LONG_CLIP);
-    lv_obj_set_width(s_expr_label, 1000);
-    lv_obj_set_style_text_align(s_expr_label, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_align(s_expr_label, LV_ALIGN_TOP_RIGHT, -20, 6);
+    s_expr_label = text(disp, "", theme()->text, &lv_font_montserrat_28);
+    lv_obj_align(s_expr_label, LV_ALIGN_TOP_RIGHT, -8, 0);
     s_result_label = text(disp, "0", theme()->text, &lv_font_montserrat_48);
-    lv_obj_align(s_result_label, LV_ALIGN_BOTTOM_RIGHT, -20, -6);
+    lv_obj_align(s_result_label, LV_ALIGN_BOTTOM_RIGHT, -8, 0);
 
     /* Scientific keypad: 7 columns x 5 rows. */
     lv_obj_t *grid = lv_obj_create(s_content);
     lv_obj_remove_style_all(grid);
-    lv_obj_set_size(grid, 1164, 500);
-    lv_obj_align(grid, LV_ALIGN_TOP_MID, 0, 108);
+    lv_obj_set_size(grid, 1164, 488);
+    lv_obj_align(grid, LV_ALIGN_TOP_MID, 0, 148);
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_gap(grid, 12, LV_PART_MAIN);
