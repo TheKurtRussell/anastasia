@@ -18,6 +18,7 @@
 #include <WiFi.h>
 #include <M5Unified.h>
 #include <lvgl.h>
+#include <lgfx/v1/panel/Panel_FrameBufferBase.hpp>   /* page-flip (2 DPI buffers) */
 #include "anastasia_ui.h"
 
 /* ---------------------------------------------------------------------------
