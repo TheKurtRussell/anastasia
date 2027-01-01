@@ -18,7 +18,8 @@
 #include <WiFi.h>
 #include <M5Unified.h>
 #include <lvgl.h>
-#include <lgfx/v1/panel/Panel_FrameBufferBase.hpp>   /* page-flip (2 DPI buffers) */
+#include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>   /* DPI buffers + panel handle */
+#include "esp_lcd_panel_ops.h"                        /* esp_lcd_panel_draw_bitmap */
 #include "esp_cache.h"                                /* cache write-back to PSRAM */
 #include "anastasia_ui.h"
 
@@ -38,42 +39,58 @@ static float ay = 0, by = 1, cy = 0;
 
 static uint32_t tick_cb(void) { return millis(); }
 
-/* --- Display flush: tear-free page-flip (two DPI frame buffers) ----------- *
+/* --- Display flush: tear-free, non-blocking page-flip (triple-buffered) ---- *
  * The Tab5 panel is MIPI-DSI video mode: it scans one frame buffer out
  * continuously, so writing a full frame into the live buffer shows a wipe.
- * M5GFX 0.3.2 lets us allocate two DPI buffers and page-flip: draw each refresh
- * into the OFF-SCREEN buffer, then swap it in at the frame boundary
- * (setVisibleBufferIndex waits for vsync) so nothing tears.
+ * We allocate three DPI buffers (M5GFX 0.3.2) and page-flip: draw each refresh
+ * into a buffer that isn't being scanned, then hand it to the panel.
  *
- * CRITICAL (learned the hard way): the DPI DMA reads PSRAM directly, bypassing
- * the CPU cache, so drawn pixels must be flushed with esp_cache_msync(C2M)
- * before the swap -- otherwise the flipped buffer scans stale memory and the
- * screen is blank. Both buffers are kept current with only the dirty regions:
- * each cycle pushes this cycle's dirty areas plus the previous cycle's (the
- * back buffer held the frame from two cycles ago), keeping incremental updates
- * (clock tick, keystrokes) cheap. The first couple of presents push the whole
- * screen so both buffers start fully painted. Falls back to the original
- * single-buffer push if two buffers weren't allocated. */
-static lgfx::Panel_FrameBufferBase *s_fb_panel = nullptr;  /* set iff >=2 buffers */
-static int s_draw_idx    = 1;                 /* back buffer we draw into */
-static int s_full_frames = 2;                 /* first N presents push whole screen */
+ * Why THREE buffers and no vsync wait: a two-buffer flip has to wait for the
+ * panel's frame boundary before reusing the other buffer, and that wait runs on
+ * the same thread that polls touch -- so every repaint briefly stalls input.
+ * With three buffers the buffer we draw into next is always two flips behind the
+ * one on screen, so we never wait: esp_lcd_panel_draw_bitmap just queues the
+ * swap and returns, leaving the UI thread free to service touch.
+ *
+ * Cache: the DPI DMA reads PSRAM directly, bypassing the CPU cache, so drawn
+ * pixels must be flushed with esp_cache_msync(C2M) before the swap, or the
+ * buffer scans stale memory (blank screen).
+ *
+ * Keeping all buffers current with small copies: each buffer carries a pending
+ * set of dirty rects (everything changed since it was last presented). A cycle's
+ * dirty is added to every buffer's set; when a buffer is presented we replay its
+ * set from the always-complete canvas and clear it. First paint of each buffer
+ * is a full-screen push. Falls back to the single-buffer push if <2 buffers. */
+static lgfx::Panel_DSI       *s_dsi     = nullptr;   /* set iff page-flip active */
+static esp_lcd_panel_handle_t s_panel_h = nullptr;
+static int s_nbuf     = 0;
+static int s_draw_idx = 1;                 /* back buffer (0 is visible at boot) */
 static const size_t FB_BYTES = (size_t)SCR_W * SCR_H * 2;
+static constexpr int PANEL_PW = 720, PANEL_PH = 1280;   /* native panel geometry */
 
+#define NBUF_MAX  3
 #define MAX_DIRTY 12
 typedef struct { int16_t x1, y1, x2, y2; } drect_t;
-static drect_t s_cur[MAX_DIRTY];  static int s_cur_n = 0;  static bool s_cur_full = false;
-static drect_t s_prev[MAX_DIRTY]; static int s_prev_n = 0; static bool s_prev_full = false;
+static drect_t s_cur[MAX_DIRTY]; static int s_cur_n = 0; static bool s_cur_full = false;
+static drect_t s_pend[NBUF_MAX][MAX_DIRTY];
+static int     s_pend_n[NBUF_MAX]    = { 0, 0, 0 };
+static bool    s_pend_full[NBUF_MAX] = { true, true, true };   /* first paint = full */
 
 static inline void push_rect(int32_t x1, int32_t y1, int32_t x2, int32_t y2) {
     M5.Display.setClipRect(x1, y1, x2 - x1 + 1, y2 - y1 + 1);
     canvas.pushSprite(0, 0);
     M5.Display.clearClipRect();
 }
+static inline void pend_add(int b, const drect_t *r) {
+    if (s_pend_full[b]) return;
+    if (s_pend_n[b] < MAX_DIRTY) s_pend[b][s_pend_n[b]++] = *r;
+    else s_pend_full[b] = true;
+}
 
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     (void)px_map;
 
-    if (!s_fb_panel) {                 /* single-buffer fallback (original path) */
+    if (!s_panel_h) {                  /* single-buffer fallback (original path) */
         M5.Display.startWrite();
         M5.Display.setClipRect(area->x1, area->y1,
                                area->x2 - area->x1 + 1, area->y2 - area->y1 + 1);
@@ -93,33 +110,35 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
     }
 
     if (lv_display_flush_is_last(disp)) {
-        s_fb_panel->setDrawBufferIndex(s_draw_idx);
+        /* This cycle's dirty belongs to every buffer's catch-up set. */
+        for (int b = 0; b < s_nbuf; b++) {
+            if (s_cur_full) s_pend_full[b] = true;
+            else for (int i = 0; i < s_cur_n; i++) pend_add(b, &s_cur[i]);
+        }
+
+        /* Draw the back buffer's accumulated dirty from the complete canvas. */
+        s_dsi->setDrawBufferIndex(s_draw_idx);
         M5.Display.startWrite();
-        if (s_full_frames > 0 || s_cur_full || s_prev_full) {
-            push_rect(0, 0, SCR_W - 1, SCR_H - 1);          /* whole screen */
+        if (s_pend_full[s_draw_idx]) {
+            push_rect(0, 0, SCR_W - 1, SCR_H - 1);
         } else {
-            for (int i = 0; i < s_cur_n; i++)
-                push_rect(s_cur[i].x1, s_cur[i].y1, s_cur[i].x2, s_cur[i].y2);
-            for (int i = 0; i < s_prev_n; i++)
-                push_rect(s_prev[i].x1, s_prev[i].y1, s_prev[i].x2, s_prev[i].y2);
+            for (int i = 0; i < s_pend_n[s_draw_idx]; i++) {
+                drect_t *r = &s_pend[s_draw_idx][i];
+                push_rect(r->x1, r->y1, r->x2, r->y2);
+            }
         }
         M5.Display.endWrite();
 
-        /* Flush the drawn pixels from CPU cache to PSRAM before the swap. */
-        void *fb = s_fb_panel->getBuffer(s_draw_idx);
-        if (fb) esp_cache_msync(fb, FB_BYTES,
-                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
-
-        /* Swap the finished buffer in at the frame boundary (waits for vsync). */
-        if (s_fb_panel->setVisibleBufferIndex(s_draw_idx))
-            s_draw_idx ^= 1;
-        if (s_full_frames > 0) s_full_frames--;
-
-        if (s_cur_full) { s_prev_full = true; s_prev_n = 0; }
-        else {
-            s_prev_full = false; s_prev_n = s_cur_n;
-            for (int i = 0; i < s_cur_n; i++) s_prev[i] = s_cur[i];
+        /* Flush drawn pixels to PSRAM, then queue the swap WITHOUT waiting. */
+        void *fb = s_dsi->getBuffer(s_draw_idx);
+        if (fb) {
+            esp_cache_msync(fb, FB_BYTES,
+                            ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+            esp_lcd_panel_draw_bitmap(s_panel_h, 0, 0, PANEL_PW, PANEL_PH, fb);
         }
+
+        s_pend_n[s_draw_idx] = 0; s_pend_full[s_draw_idx] = false;
+        s_draw_idx = (s_draw_idx + 1) % s_nbuf;
         s_cur_n = 0; s_cur_full = false;
     }
 
@@ -525,19 +544,26 @@ static void seed_rtc_if_unset(void) {
 
 void setup(void) {
     auto cfg = M5.config();
-    /* Ask the DSI panel for two frame buffers BEFORE init so we can page-flip
-     * (tear-free). Only changes buffer allocation -- M5.begin still brings up
-     * power/charger, the C6 link, touch and RTC exactly as before. */
-    M5.Display.setBufferCount(2);
+    /* Ask the DSI panel for three frame buffers BEFORE init so we can page-flip
+     * without waiting for vsync (tear-free + responsive). Only changes buffer
+     * allocation -- M5.begin still brings up power/charger, the C6 link, touch
+     * and RTC exactly as before. */
+    M5.Display.setBufferCount(3);
     M5.begin(cfg);              /* panel + touch + power (charger on) + RTC/IMU */
     M5.Display.setRotation(ROTATION);
 
-    /* Enable page-flip only if two buffers were actually allocated. The driver
-     * zeroes the buffers, and the first presents push the whole screen, so no
-     * manual clear is needed. */
+    /* Enable page-flip only if the panel gave us >=2 buffers. The driver zeroes
+     * them and the first present of each pushes the whole screen, so no manual
+     * clear is needed. If fewer, flush_cb uses the single-buffer fallback. */
     {
-        auto *p = (lgfx::Panel_FrameBufferBase *)M5.Display.getPanel();
-        if (p && p->getBufferCount() >= 2) s_fb_panel = p;
+        auto *p = (lgfx::Panel_DSI *)M5.Display.getPanel();
+        if (p && p->getBufferCount() >= 2) {
+            s_dsi     = p;
+            s_panel_h = p->getPanelHandle();
+            s_nbuf    = (int)p->getBufferCount();
+            if (s_nbuf > NBUF_MAX) s_nbuf = NBUF_MAX;
+            if (!s_panel_h) s_dsi = nullptr;   /* no handle -> fallback */
+        }
     }
     prefs.begin("anastasia", true);
     M5.Display.setBrightness((uint8_t)prefs.getInt("bri", 160));
