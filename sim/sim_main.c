@@ -109,6 +109,7 @@ int main(int argc, char **argv)
     else if (strcmp(which, "wifi") == 0)     anastasia_sim_goto(4);
     else if (strcmp(which, "dashboard") == 0) anastasia_sim_goto(5);
     else if (strcmp(which, "cc") == 0)        anastasia_sim_goto(6);
+    else if (strcmp(which, "calc") == 0)      anastasia_sim_goto(7);
     pump(120);
     lv_refr_now(d);
     (void)tap;

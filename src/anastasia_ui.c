@@ -7,7 +7,9 @@
  */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include "lvgl.h"
 #include "anastasia_ui.h"
 
@@ -57,6 +59,7 @@ static void show_settings(void);
 static void show_set_time(void);
 static void show_wifi(void);
 static void show_dashboard(void);
+static void show_calculator(void);
 static void dashboard_refresh(void);
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
@@ -167,8 +170,9 @@ typedef struct {
 } app_entry_t;
 
 static const app_entry_t APPS[] = {
-    { "Clock",    LV_SYMBOL_BELL,     0x0A84FF, show_clock    },
-    { "Settings", LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings },
+    { "Clock",      LV_SYMBOL_BELL,     0x0A84FF, show_clock      },
+    { "Calculator", LV_SYMBOL_PLUS,     0xFF9F0A, show_calculator },
+    { "Settings",   LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings   },
 };
 #define APP_COUNT   ((int)(sizeof(APPS) / sizeof(APPS[0])))
 #define APPS_PER_PAGE 8     /* 4 columns x 2 rows */
@@ -351,6 +355,130 @@ static void show_clock(void)
         s_hand_s = make_hand(s_analog_face, 2, theme()->accent);
         analog_tick();
     }
+}
+
+/* ----------------------------------------------------------------------------
+ * Calculator  (self-contained 4-function calc)
+ * -------------------------------------------------------------------------- */
+static char      s_calc_disp[24];     /* current entry / result text */
+static double    s_calc_acc;          /* accumulator */
+static char      s_calc_op;           /* pending operator, 0 = none */
+static bool      s_calc_fresh;        /* next digit starts a new number */
+static lv_obj_t *s_calc_label;
+
+static double calc_val(void) { return atof(s_calc_disp); }
+
+static void calc_set_num(double v)
+{
+    if (v == (double)(long long)v && fabs(v) < 1e15)
+        snprintf(s_calc_disp, sizeof(s_calc_disp), "%lld", (long long)v);
+    else
+        snprintf(s_calc_disp, sizeof(s_calc_disp), "%.6g", v);
+}
+
+static void calc_apply(void)
+{
+    double cur = calc_val();
+    switch (s_calc_op) {
+        case '+': s_calc_acc += cur; break;
+        case '-': s_calc_acc -= cur; break;
+        case '*': s_calc_acc *= cur; break;
+        case '/': s_calc_acc = (cur != 0.0) ? s_calc_acc / cur : 0.0; break;
+        default:  s_calc_acc = cur; break;
+    }
+}
+
+static void calc_input(char t)
+{
+    if (t >= '0' && t <= '9') {
+        if (s_calc_fresh || strcmp(s_calc_disp, "0") == 0) {
+            s_calc_disp[0] = t; s_calc_disp[1] = 0; s_calc_fresh = false;
+        } else if (strlen(s_calc_disp) < 15) {
+            size_t n = strlen(s_calc_disp); s_calc_disp[n] = t; s_calc_disp[n + 1] = 0;
+        }
+    } else if (t == '.') {
+        if (s_calc_fresh) { strcpy(s_calc_disp, "0."); s_calc_fresh = false; }
+        else if (!strchr(s_calc_disp, '.') && strlen(s_calc_disp) < 14) strcat(s_calc_disp, ".");
+    } else if (t == '+' || t == '-' || t == '*' || t == '/') {
+        if (s_calc_op && !s_calc_fresh) { calc_apply(); calc_set_num(s_calc_acc); }
+        else s_calc_acc = calc_val();
+        s_calc_op = t; s_calc_fresh = true;
+    } else if (t == '=') {
+        if (s_calc_op) { calc_apply(); calc_set_num(s_calc_acc); s_calc_op = 0; }
+        s_calc_fresh = true;
+    } else if (t == 'C') {
+        strcpy(s_calc_disp, "0"); s_calc_acc = 0; s_calc_op = 0; s_calc_fresh = true;
+    } else if (t == 'N') {                 /* +/- negate current entry */
+        calc_set_num(-calc_val());
+    } else if (t == '%') {
+        calc_set_num(calc_val() / 100.0);
+    } else if (t == 'B') {                 /* backspace */
+        size_t n = strlen(s_calc_disp);
+        if (n > 1) s_calc_disp[n - 1] = 0; else strcpy(s_calc_disp, "0");
+    }
+    if (s_calc_label) lv_label_set_text(s_calc_label, s_calc_disp);
+}
+
+static void calc_btn_cb(lv_event_t *e)
+{
+    calc_input((char)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void calc_button(lv_obj_t *grid, const char *label, char token, uint32_t color)
+{
+    lv_obj_t *b = lv_button_create(grid);
+    lv_obj_set_size(b, 272, 96);
+    lv_obj_set_style_bg_color(b, lv_color_hex(color), LV_PART_MAIN);
+    lv_obj_set_style_border_width(b, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(b, 16, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(b, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(b, calc_btn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)token);
+    lv_obj_t *l = text(b, label, 0xFFFFFF, &lv_font_montserrat_28);
+    lv_obj_center(l);
+}
+
+static void show_calculator(void)
+{
+    clear_content();
+    lv_obj_t *bk = back_button(s_content);
+    strcpy(s_calc_disp, "0"); s_calc_acc = 0; s_calc_op = 0; s_calc_fresh = true;
+
+    /* Display — same row as Back, filling the space to its right (no overlap). */
+    lv_obj_t *disp = card(s_content);
+    lv_obj_set_size(disp, 1040, 60);
+    lv_obj_align(disp, LV_ALIGN_TOP_RIGHT, 0, 6);
+    lv_obj_clear_flag(disp, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(disp, LV_OBJ_FLAG_CLICKABLE);
+    s_calc_label = text(disp, "0", theme()->text, &lv_font_montserrat_48);
+    lv_obj_align(s_calc_label, LV_ALIGN_RIGHT_MID, -24, 0);
+
+    /* Button grid: 4 columns x 5 rows */
+    lv_obj_t *grid = lv_obj_create(s_content);
+    lv_obj_remove_style_all(grid);
+    lv_obj_set_size(grid, 1168, 552);
+    lv_obj_align(grid, LV_ALIGN_TOP_MID, 0, 76);
+    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(grid, 16, LV_PART_MAIN);
+    lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+
+    const uint32_t fn  = 0x636366;             /* function keys (grey) */
+    const uint32_t op  = theme()->accent;      /* operators */
+    const uint32_t num = theme()->surface;     /* digits */
+
+    calc_button(grid, "C",   'C', fn);  calc_button(grid, "+/-", 'N', fn);
+    calc_button(grid, "%",   '%', fn);  calc_button(grid, "/",   '/', op);
+    calc_button(grid, "7",   '7', num); calc_button(grid, "8",   '8', num);
+    calc_button(grid, "9",   '9', num); calc_button(grid, "x",   '*', op);
+    calc_button(grid, "4",   '4', num); calc_button(grid, "5",   '5', num);
+    calc_button(grid, "6",   '6', num); calc_button(grid, "-",   '-', op);
+    calc_button(grid, "1",   '1', num); calc_button(grid, "2",   '2', num);
+    calc_button(grid, "3",   '3', num); calc_button(grid, "+",   '+', op);
+    calc_button(grid, "0",   '0', num); calc_button(grid, ".",   '.', num);
+    calc_button(grid, LV_SYMBOL_BACKSPACE, 'B', fn);
+    calc_button(grid, "=",   '=', op);
+
+    lv_obj_move_foreground(bk);   /* keep Back tappable above everything */
 }
 
 /* ----------------------------------------------------------------------------
@@ -999,5 +1127,6 @@ void anastasia_sim_goto(int which)
     else if (which == 4) show_wifi();
     else if (which == 5) show_dashboard();
     else if (which == 6) { show_home(); open_control_center(); }
+    else if (which == 7) show_calculator();
     else                 show_home();
 }

@@ -12,7 +12,7 @@ gcc -O2 -w \
     -DLV_CONF_PATH="\"$SIM/../include/lv_conf.h\"" \
     $SRCS ../src/anastasia_ui.c sim_main.c -lm -o anastasia_sim
 
-for screen in home clock settings settime wifi dashboard cc; do
+for screen in home clock settings settime wifi dashboard cc calc; do
     ./anastasia_sim "$screen"
     convert "out_${screen}.ppm" "anastasia_${screen}.png"
 done
