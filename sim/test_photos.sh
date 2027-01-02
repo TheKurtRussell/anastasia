@@ -17,7 +17,7 @@ cp $T/up.png $C/Photos/sub/deep.png; cp $T/up.png $C/DCIM/shot.png; touch -d 202
 convert $T/up.png -resize 1280x720! $T/src.jpg; convert $T/up.png -resize 160x96! -strip $T/small.jpg; cp -r $C $T/card2
 gcc -g -O1 -fsanitize=address,undefined -w -I../src test_clean.c ../src/photo_clean.c -lm -o /tmp/tc && ASAN_OPTIONS=detect_leaks=0 /tmp/tc || bad=1
 gcc -g -fsanitize=address,undefined -w -DVIDEO_SLOT_TEST -Ivfsstub -I../src test_video_slot.c ../src/video_slot.c -o /tmp/tv && /tmp/tv || bad=1
-gcc -g -O1 -fsanitize=address,undefined -w -I../src test_photos.c ../src/photos.c ../src/files.c ../src/music.c ../src/organizer.c -lm -o /tmp/tp && ASAN_OPTIONS=detect_leaks=0 timeout 120 /tmp/tp $C $T || bad=1
+gcc -g -O1 -fsanitize=address,undefined -w -I../src test_photos.c ../src/photos.c ../src/mp4.c ../src/files.c ../src/music.c ../src/organizer.c -lm -o /tmp/tp && ASAN_OPTIONS=detect_leaks=0 timeout 120 /tmp/tp $C $T || bad=1
 # the apps (test card: 7 pictures, one broken)
 export SIM_STORE=$(mktemp -d) SIM_CARD=$T/card2
 r() { timeout 120 ./anastasia_sim run "$1" || { bad=1; echo "  ^ in: ${1:0:70}"; }; }
@@ -30,6 +30,9 @@ r "open Camera;listen 1;tilt 0;listen 1;fits;tilt 1;listen 1;fits;tilt 2;listen 
 # timer: counts down, second tap cancels
 r "open Camera;listen 1;tap Timer off;see Timer 3s;at 84,360;see 3;listen 1;at 84,360;listen 4;$H;open Photos;listen 2;see 8 photos;tap Home;open Camera;listen 1;tap Timer 3s;see Timer 10s;tap Timer 10s;see Timer off;tap Timer off;at 84,360;listen 5;$H;open Photos;listen 2;see 9 photos"
 SIM_NOCAM=1 r "open Camera;listen 1;see didn't start;see finding the sensor;fits;shot f1;tap Try again;opened 2;listen 1;see Try again;$H;camera 0"
+cp -r $T/card2 $T/card3; cp /tmp/o.mp4 /tmp/o.mp4 2>/dev/null
+SIM_CARD=$T/card3 r "open Camera;listen 1;tap Photo;see Video;at 84,360;listen 1;see 0:0;not Home;not Timer;tilt 0;rot 3;listen 2;at 84,360;listen 2;see Home;tilt 0;listen 1;fits;tilt 2;listen 1;fits;tap Timer off;at 360,130;see 3;listen 4;not Home;fits;at 360,130;listen 2;see Home;tap Video;see Photo;at 90,84;tilt 3;listen 1;camera 0;open Photos;listen 2;see 0:23;fits;at 100,220;listen 1"
+SIM_CARD= r "open Camera;listen 1;tap Photo;at 84,360;listen 1;see No microSD card;see Home"
 SIM_CRASH=1 r "see Restarted after;fits;shot f2;tilt 0;see Restarted after;fits;tap OK;not Restarted;open Camera;listen 1;camera 1"
 SIM_CARD= r "open Photos;listen 1;see Insert;fits;tap Camera;listen 1;see Insert a microSD;at 84,360;listen 1;see Not saved;$H;listen 1;camera 0"
 mkdir $T/empty; SIM_CARD=$T/empty r "open Photos;listen 1;see No photos yet;fits;tilt 0;see No photos yet;fits;at 620,100;listen 1;camera 1;at 360,1184;listen 2;at 80,1184;listen 1;see 1 of 1;tap Delete;tap Delete it;listen 1;see No photos yet"

@@ -147,7 +147,8 @@ static uint16_t cam_px(int x, int y, int w, int h)
     return (uint16_t)((8 + 12 * y / h) << 11 | (24 + 20 * x / w) << 5 | (14 + 10 * y / h));
 }
 void anastasia_host_camera_open(void) { cam_on = 1; cam_opens++; cam_t0 = g_ms; }
-void anastasia_host_camera_close(void) { cam_on = 0; }
+void anastasia_host_video_stop(void);
+void anastasia_host_camera_close(void) { anastasia_host_video_stop(); cam_on = 0; }
 int  anastasia_host_camera_state(void) { return !cam_on ? CAMERA_OFF : g_ms - cam_t0 < 500 ? CAMERA_STARTING : getenv("SIM_NOCAM") ? CAMERA_FAILED : CAMERA_LIVE; }
 void anastasia_host_camera_turn(int r) { (void)r; }
 void anastasia_host_camera_why(char *o, int n) { snprintf(o, n, "At: finding the sensor\nMemory: 92 KB free, largest 31 KB\nE (8123) camera: sensor read 3107 failed\nE (8130) sc202cs: Get sensor ID failed\n"); }
@@ -164,6 +165,16 @@ const uint16_t *anastasia_host_camera_frame(uint32_t *seq)
     static uint16_t b[1280 * 720]; static int bw; *seq = g_ms / 33;
     if (bw != W) { bw = W; for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) b[y * W + x] = cam_px(W - 1 - x, y, W, H); }
     return b;
+}
+static int vid, vid_secs; static uint32_t vid_t0;
+void anastasia_host_video_start(void) { if (!vid) { vid = VIDEO_STARTING; vid_t0 = g_ms; } }
+void anastasia_host_video_stop(void) { if (vid == VIDEO_ON) { vid = VIDEO_SAVING; vid_secs = (g_ms - vid_t0 - 300) / 1000; vid_t0 = g_ms; } }
+const char *anastasia_host_video_error(void) { return anastasia_host_card_mount() ? NULL : "No microSD card"; }
+int anastasia_host_video_state(int *secs)
+{
+    if (vid == VIDEO_STARTING && g_ms - vid_t0 > 300) vid = anastasia_host_card_mount() ? VIDEO_ON : VIDEO_IDLE;
+    if (vid == VIDEO_SAVING && g_ms - vid_t0 > 300) { char c[300]; vid = VIDEO_IDLE; snprintf(c, 300, "mkdir -p %s/DCIM; cp /tmp/o.mp4 %s/DCIM/VID_20270102_0%05d.mp4", getenv("SIM_CARD"), getenv("SIM_CARD"), g_ms % 99999); system(c); photos_load(); }
+    if (secs) *secs = vid == VIDEO_ON ? (g_ms - vid_t0 - 300) / 1000 : vid_secs; return vid;
 }
 void anastasia_host_camera_shoot(void)
 {

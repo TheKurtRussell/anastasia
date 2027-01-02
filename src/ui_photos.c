@@ -44,12 +44,13 @@ static lv_obj_t *glass(lv_obj_t *p, const char *t, int x, int y, int w, int h, l
 }
 
 /* ---- camera -------------------------------------------------------------- */
-static lv_obj_t *s_live, *s_msg, *s_why, *s_retry, *s_shutter, *s_roll, *s_flash, *s_count, *s_timerb;
+static lv_obj_t *s_live, *s_msg, *s_why, *s_retry, *s_shutter, *s_roll, *s_flash, *s_count, *s_timerb, *s_modeb, *s_homeb, *s_rollb, *s_rec;
 static lv_image_dsc_t s_live_d, s_roll_d; static uint32_t s_seq, s_flash_at, s_fire_at;
-static bool s_open; static int s_delay, s_seen_saved, s_built;
+static bool s_open, s_video; static int s_delay, s_seen_saved, s_built;
 
 static void fire(void)
 {
+    if (s_video) { anastasia_host_video_start(); return; }
     anastasia_host_camera_shoot(); ui_sound_preview(CHIME_COUNT);
     show(s_flash, true); s_flash_at = lv_tick_get();
 }
@@ -57,12 +58,21 @@ static void shutter_cb(lv_event_t *e)
 {
     (void)e;
     if (anastasia_host_camera_state() != CAMERA_LIVE) return;
+    int v = anastasia_host_video_state(NULL);
+    if (v == VIDEO_ON) { anastasia_host_video_stop(); return; }
+    if (v != VIDEO_IDLE) return;
     if (s_fire_at) { s_fire_at = 0; show(s_count, false); return; }       /* second tap calls it off */
     if (!s_delay) { fire(); return; }
     s_fire_at = lv_tick_get() + (uint32_t)s_delay * 1000; if (!s_fire_at) s_fire_at = 1;
 }
 static const char *timer_name(void) { return s_delay == 0 ? "Timer off" : s_delay == 3 ? "Timer 3s" : "Timer 10s"; }
 static void timer_cb(lv_event_t *e) { (void)e; s_delay = s_delay == 0 ? 3 : s_delay == 3 ? 10 : 0; lv_label_set_text(lv_obj_get_child(s_timerb, 0), timer_name()); }
+static void mode_cb(lv_event_t *e)
+{
+    (void)e; if (s_fire_at || anastasia_host_video_state(NULL) != VIDEO_IDLE) return;
+    s_video = !s_video; lv_label_set_text(lv_obj_get_child(s_modeb, 0), s_video ? "Video" : "Photo");
+}
+bool ui_recording(void) { return anastasia_host_video_state(NULL) != VIDEO_IDLE; }
 static void retry_cb(lv_event_t *e) { (void)e; anastasia_host_camera_close(); anastasia_host_camera_open(); }
 static int s_i;                                                           /* picture in the viewer */
 static void roll_cb(lv_event_t *e) { (void)e; photos_status_t st; photos_status(&st); if (st.count) { s_i = 0; show_view(); } else show_photos(); }
@@ -77,7 +87,15 @@ static void camera_tick(void)
     if (f && seq != s_seq) { s_seq = seq; picture(s_live, &s_live_d, f, FW, FH, true); }
     if (st != CAMERA_LIVE) show(s_live, false);
     if (ph.saved != s_seen_saved) { s_seen_saved = ph.saved; }
-    if (ph.save_failed && !ph.saving) set(s_msg, ph.state == PHOTOS_NO_CARD ? "Not saved: no microSD card" : "Not saved: the card is full or can't be written");
+    int secs, v = anastasia_host_video_state(&secs); const bool busy = v != VIDEO_IDLE; char vt[24] = ""; static int vwas; static uint32_t verr_at;
+    lv_obj_set_style_bg_color(s_shutter, lv_color_hex(s_video || busy ? RED : 0xFFFFFF), 0); lv_obj_set_style_radius(s_shutter, v == VIDEO_ON ? 24 : LV_RADIUS_CIRCLE, 0);
+    show(s_homeb, !busy); show(s_timerb, !busy); show(s_modeb, !busy); show(s_rollb, !busy); show(s_rec, busy);
+    if (v == VIDEO_ON) snprintf(vt, sizeof(vt), "%d:%02d", secs / 60, secs % 60); else if (busy) strcpy(vt, v == VIDEO_SAVING ? "Saving" : "Starting");
+    if (busy) set(lv_obj_get_child(s_rec, 0), vt);
+    if (vwas != VIDEO_IDLE && !busy) { verr_at = anastasia_host_video_error() ? lv_tick_get() - 1 : 0; }     /* say why for 6 seconds */
+    vwas = v; if (busy || (verr_at && lv_tick_elaps(verr_at) > 6000)) verr_at = 0;
+    if (verr_at) set(s_msg, anastasia_host_video_error());
+    else if (ph.save_failed && !ph.saving) set(s_msg, ph.state == PHOTOS_NO_CARD ? "Not saved: no microSD card" : "Not saved: the card is full or can't be written");
     else if (st == CAMERA_FAILED) set(s_msg, "The camera didn't start");
     else if (st != CAMERA_LIVE) set(s_msg, "Starting camera...");
     else if (ph.state == PHOTOS_NO_CARD) set(s_msg, "Insert a microSD card to save photos");
@@ -112,14 +130,17 @@ void show_camera(void)
      * top (0) or bottom (2). The shutter goes to the opposite edge, so that the
      * hand pressing it stays out of the picture, with the album next to it. */
     const int cx = p ? w / 2 : r == 3 ? 84 : w - 84, cy = !p ? h / 2 : r == 0 ? h - 96 : 130;
-    glass(s_full, LV_SYMBOL_LEFT "  Home", 20, 56, 140, 56, home_cb);
+    s_homeb = glass(s_full, LV_SYMBOL_LEFT "  Home", 20, 56, 140, 56, home_cb);
+    s_modeb = glass(s_full, s_video ? "Video" : "Photo", !p ? (r != 3 ? 190 : w - 300) : r == 0 ? w - 170 : 20, !p ? h - 76 : r == 0 ? h - 124 : 132, p ? 150 : 110, 56, mode_cb);
+    s_rec = ui_plain(s_full, w / 2 - 65, p && r != 0 ? 210 : 56, 130, 48); lv_obj_set_style_radius(s_rec, 24, 0); lv_obj_set_style_bg_color(s_rec, lv_color_hex(RED), 0); lv_obj_set_style_bg_opa(s_rec, LV_OPA_COVER, 0);
+    lv_obj_center(ui_text(s_rec, "", 0xFFFFFF, F20)); show(s_rec, false);
     s_timerb = glass(s_full, timer_name(), !p && r != 3 ? 20 : w - 170, p ? 56 : h - 76, 150, 56, timer_cb);
     s_shutter = lv_button_create(s_full); lv_obj_set_size(s_shutter, 100, 100); lv_obj_set_pos(s_shutter, cx - 50, cy - 50);
     lv_obj_set_style_radius(s_shutter, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_shadow_width(s_shutter, 0, 0);
     lv_obj_set_style_bg_color(s_shutter, lv_color_white(), 0); lv_obj_set_style_bg_color(s_shutter, lv_color_hex(0xB0B0B0), LV_STATE_PRESSED);
     lv_obj_set_style_outline_width(s_shutter, 5, 0); lv_obj_set_style_outline_pad(s_shutter, 6, 0); lv_obj_set_style_outline_color(s_shutter, lv_color_white(), 0);
     lv_obj_add_event_cb(s_shutter, shutter_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *rb = lv_button_create(s_full); lv_obj_set_size(rb, 84, 84); lv_obj_set_pos(rb, p ? (r == 0 ? 40 : w - 126) : r == 3 ? 42 : w - 126, p && r != 0 ? 132 : h - (p ? 138 : 124));
+    lv_obj_t *rb = s_rollb = lv_button_create(s_full); lv_obj_set_size(rb, 84, 84); lv_obj_set_pos(rb, p ? (r == 0 ? 40 : w - 126) : r == 3 ? 42 : w - 126, p && r != 0 ? 132 : h - (p ? 138 : 124));
     lv_obj_set_style_radius(rb, 16, 0); lv_obj_set_style_clip_corner(rb, true, 0); lv_obj_set_style_pad_all(rb, 0, 0); lv_obj_set_style_shadow_width(rb, 0, 0);
     lv_obj_set_style_bg_color(rb, lv_color_hex(GLASS), 0); lv_obj_add_event_cb(rb, roll_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_center(ui_text(rb, LV_SYMBOL_IMAGE, 0xFFFFFF, F28));
@@ -148,6 +169,8 @@ static void grid_fill(void)
         if (i >= st.count) { show(o, false); continue; }
         show(o, true); lv_obj_set_user_data(o, (void *)(intptr_t)i); lv_obj_set_pos(o, i % C * P, i / C * P);
         picture(lv_obj_get_child(o, 1), &s_cell_d[k], photos_thumb(i), PHOTO_THUMB, PHOTO_THUMB, false);
+        lv_obj_t *tag = lv_obj_get_child(o, 2); const bool vid = photos_is_video(i); show(tag, vid);
+        if (vid) { char b[24]; int sec = photos_secs(i); if (sec < 0) strcpy(b, LV_SYMBOL_PLAY); else snprintf(b, sizeof(b), LV_SYMBOL_PLAY " %d:%02d", sec / 60, sec % 60); set(tag, b); }
     }
     photos_want_thumbs(first, first + s_cells - 1);
 }
@@ -183,6 +206,7 @@ static void grid_build(void)
         lv_obj_add_event_cb(o, cell_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_center(ui_text(o, LV_SYMBOL_IMAGE, TH->muted, F28));       /* until the picture is ready, or if it's damaged */
         lv_obj_t *im = lv_image_create(o); lv_obj_remove_flag(im, LV_OBJ_FLAG_CLICKABLE); show(im, false);
+        lv_obj_t *tag = ui_text(o, "", 0xFFFFFF, F14); lv_obj_align(tag, LV_ALIGN_BOTTOM_LEFT, 6, -6); lv_obj_set_style_bg_color(tag, lv_color_black(), 0); lv_obj_set_style_bg_opa(tag, LV_OPA_COVER, 0); lv_obj_set_style_pad_all(tag, 4, 0); lv_obj_set_style_radius(tag, 6, 0); show(tag, false);
     }
     s_empty = ui_line(r, "", 0, ui_h() / 2 - 40, ui_w(), TH->muted, F20); lv_label_set_long_mode(s_empty, LV_LABEL_LONG_WRAP); lv_obj_set_height(s_empty, LV_SIZE_CONTENT); lv_obj_set_style_text_align(s_empty, LV_TEXT_ALIGN_CENTER, 0);
     grid_list();
@@ -210,7 +234,7 @@ static void view_draw(void)
     }
     if (s_zoomed) { picture(s_zoom, &s_zoom_d, photos_zoom(s_i), FW * 2, FH * 2, false); lv_obj_set_pos(s_zoom, s_zx, s_zy); }
     bool f; const bool ready = photos_view(s_i, &f) != NULL;
-    set(s_note, s_dx ? "" : bad[1] ? "This picture can't be shown" : !ready ? "Loading..." : s_zoomed && !s_zoom_d.data ? "Zooming in..." : "");
+    set(s_note, s_dx ? "" : photos_is_video(s_i) && (ready || bad[1]) ? LV_SYMBOL_PLAY "  Video: play it on a phone or computer" : bad[1] ? "This picture can't be shown" : !ready ? "Loading..." : s_zoomed && !s_zoom_d.data ? "Zooming in..." : "");
     const photo_t *p = photos_at(s_i); photos_status_t st; photos_status(&st);
     if (p) {
         int y, m, d, t = p->when % 1440; org_civil(p->when / 1440, &y, &m, &d); static const char *M = "JanFebMarAprMayJunJulAugSepOctNovDec";
@@ -247,7 +271,7 @@ static void pad_cb(lv_event_t *e)
     } else if (c == LV_EVENT_SHORT_CLICKED && s_moved <= 12) {
         if (s_tap_at && lv_tick_elaps(s_tap_at) < 350) {                  /* double tap: zoom at the finger, or back out */
             s_tap_at = 0; lv_indev_get_point(in, &v);
-            if (s_zoomed) zoom_off(); else { slide_stop(); s_zoomed = true; s_zx = -v.x; s_zy = -v.y; clamp_zoom(); photos_want_zoom(s_i); }
+            if (photos_is_video(s_i)) ; else if (s_zoomed) zoom_off(); else { slide_stop(); s_zoomed = true; s_zx = -v.x; s_zy = -v.y; clamp_zoom(); photos_want_zoom(s_i); }
             view_draw();
         } else if (!(s_tap_at = lv_tick_get())) s_tap_at = 1;
     }
@@ -293,7 +317,7 @@ static void show_view(void)
     lv_obj_t *pad = ui_plain(s_full, 0, 0, w, h); lv_obj_add_flag(pad, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(pad, pad_cb, LV_EVENT_ALL, NULL);
     for (int k = 0; k < 3; k++) { s_im[k] = lv_image_create(pad); lv_obj_remove_flag(s_im[k], LV_OBJ_FLAG_CLICKABLE); show(s_im[k], false); s_im_d[k].data = NULL; }
     s_zoom = lv_image_create(pad); lv_obj_remove_flag(s_zoom, LV_OBJ_FLAG_CLICKABLE); show(s_zoom, false); s_zoom_d.data = NULL;
-    s_note = ui_line(s_full, "", 40, h / 2 - 14, w - 80, 0xFFFFFF, F20); lv_obj_set_style_text_align(s_note, LV_TEXT_ALIGN_CENTER, 0);
+    s_note = ui_line(s_full, "", 40, h - 130, w - 80, 0xFFFFFF, F20); lv_obj_set_style_text_align(s_note, LV_TEXT_ALIGN_CENTER, 0);
     s_bars = ui_plain(s_full, 0, 0, w, h);
     glass(s_bars, LV_SYMBOL_LEFT "  Photos", 20, 56, 150, 56, to_grid_cb);
     lv_obj_t *tb = ui_plain(s_bars, w - 470, 56, 450, 56); lv_obj_set_style_radius(tb, 28, 0); lv_obj_set_style_bg_color(tb, lv_color_hex(GLASS), 0); lv_obj_set_style_bg_opa(tb, LV_OPA_COVER, 0);
@@ -303,7 +327,7 @@ static void show_view(void)
     if (s_slide) show(s_bars, false);
     s_ask = ui_plain(s_full, 0, 0, w, h); lv_obj_add_flag(s_ask, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_style_bg_color(s_ask, lv_color_black(), 0); lv_obj_set_style_bg_opa(s_ask, LV_OPA_60, 0);
     lv_obj_t *c = ui_card(s_ask); lv_obj_set_size(c, 480, 200); lv_obj_center(c); lv_obj_set_style_pad_all(c, 0, 0);
-    lv_obj_t *q = ui_line(c, "Delete this photo from the card?", 20, 36, 440, TH->text, F20); lv_obj_set_style_text_align(q, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *q = ui_line(c, "Delete this from the card?", 20, 36, 440, TH->text, F20); lv_obj_set_style_text_align(q, LV_TEXT_ALIGN_CENTER, 0);
     ui_button(c, "Cancel", 24, 110, 204, 64, TH->bg, TH->text, no_cb, NULL); ui_button(c, "Delete it", 250, 110, 204, 64, RED, 0xFFFFFF, yes_cb, NULL); show(s_ask, false);
     s_zoomed = false; s_dx = 0; s_anim_at = s_tap_at = 0; s_next_at = lv_tick_get(); photos_want_zoom(-1);
     view_want(); view_draw();

@@ -60,6 +60,7 @@ void show_camera(void);
 void show_photos(void);
 void ui_photos_leave(void);
 void ui_photos_tick(void);
+bool ui_recording(void);                        /* hold the picture's direction */
 
 /* Shared widgets (ui_organizer.c) */
 lv_obj_t *ui_plain(lv_obj_t *p, int x, int y, int w, int h);      /* invisible box; taps pass through */

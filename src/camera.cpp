@@ -25,6 +25,7 @@
 #include "photos.h"
 #include "crash.h"
 #include "photo_clean.h"
+#include "record.h"
 #include "driver/isp_ccm.h"
 #include "driver/jpeg_encode.h"
 #include "driver/ppa.h"
@@ -172,6 +173,28 @@ static void shoot(const void *frame, int r) {
     heap_caps_free(full); heap_caps_free(small); free(jb); free(tb);
 }
 
+/* Recording: the picture as it will be seen, in the encoder's own colour format. */
+static void record_as(const void *frame, int r) {
+    const int ccw = upright_ccw(r); const bool side = ccw == 90 || ccw == 270; const int w = side ? CH : CW, h = side ? CW : CH;
+    if (rec_needs_poster()) {                            /* a still for the album first */
+        uint16_t *full = (uint16_t *)psram(FRAME); uint8_t *jb = nullptr; const size_t jc = alloc_out(&jb, 1024 * 1024); size_t n = 0;
+        if (full && jc && ppa_pass(frame, CW, CH, full, FRAME, w, h, ccw, false, false)) n = encode(full, FRAME, w, h, 80, jb, jc);
+        rec_poster(jb, n); heap_caps_free(full); free(jb);
+        return;
+    }
+    uint8_t *y = rec_take(); if (!y) return;
+    ppa_srm_oper_config_t c = {};
+    c.in.buffer = frame; c.in.pic_w = c.in.block_w = CW; c.in.pic_h = c.in.block_h = CH; c.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    c.out.buffer = y; c.out.buffer_size = (REC_FRAME + 127) & ~(size_t)127; c.out.pic_w = w; c.out.pic_h = h; c.out.srm_cm = PPA_SRM_COLOR_MODE_YUV420;
+    c.out.yuv_range = PPA_COLOR_RANGE_LIMIT; c.out.yuv_std = PPA_COLOR_CONV_STD_RGB_YUV_BT709;
+    c.rotation_angle = ccw == 90 ? PPA_SRM_ROTATION_ANGLE_90 : ccw == 180 ? PPA_SRM_ROTATION_ANGLE_180 : ccw == 270 ? PPA_SRM_ROTATION_ANGLE_270 : PPA_SRM_ROTATION_ANGLE_0;
+    c.scale_x = c.scale_y = 1.0f; c.mode = PPA_TRANS_MODE_BLOCKING;
+    rec_give(y, ppa_do_scale_rotate_mirror(s_ppa, &c) == ESP_OK);
+}
+
+static void record_frame(const void *frame) { const int r = rec_rotation(); if (r >= 0) { record_as(frame, r); rec_leave(); } }
+int camera_rotation(void) { return s_rot; }
+
 /* ---- sensor and stream --------------------------------------------------- */
 /* This P4 revision can't subtract the sensor's black level in its image
  * processor, which would leave dark areas pink. M5's fix: have the sensor
@@ -242,13 +265,15 @@ static void stream(void) {
         if (!(b.flags & V4L2_BUF_FLAG_ERROR) && b.index < NB && b.bytesused >= FRAME) {
             misses = 0;
             const int r = s_rot;
+            record_frame(map[b.index]);
             if (s_shoot.exchange(false)) shoot(map[b.index], r);
             int w = 0; while (w == s_latest || w == s_held) w++;              /* neither newest nor on screen */
             if (make_preview(map[b.index], s_fb[w], r)) { s_frame_rot = r; s_latest = w; s_seq++; s_state = CAMERA_LIVE; }
-            if (++frames == 1) crash_step("live, first picture"); else if (frames == 30) crash_step("live, 1 second"); else if (frames % 300 == 0) crash_step("live, 10 seconds or more");
+            if (++frames == 1) crash_step("live, first picture"); else if (frames == 30) crash_step("live, 1 second"); 
         }
         if (ioctl(fd, VIDIOC_QBUF, &b)) ok = false;
     }
+    anastasia_host_video_stop();
     if (ok) crash_step("closing");
     if (on) { int t2 = type; ioctl(fd, VIDIOC_STREAMOFF, &t2); }
     for (int i = 0; i < NB; i++) if (map[i]) munmap(map[i], len[i]);
@@ -288,7 +313,7 @@ static void start(void) {
     if (xTaskCreatePinnedToCore(camera_task, "camera", 12 * 1024, NULL, 2, NULL, 0) != pdPASS) { s_want = s_busy = false; log_e("camera: no memory for its task"); }
 }
 extern "C" void anastasia_host_camera_open(void) { s_want = true; if (!s_busy) start(); }
-extern "C" void anastasia_host_camera_close(void) { s_want = false; s_quit = true; }
+extern "C" void anastasia_host_camera_close(void) { anastasia_host_video_stop(); s_want = false; s_quit = true; }
 extern "C" int  anastasia_host_camera_state(void) {
     if (!s_want) return CAMERA_OFF;
     if (!s_busy) start();                             /* reopened while the last session was still closing */

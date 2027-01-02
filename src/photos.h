@@ -29,6 +29,8 @@ void photos_status(photos_status_t *out);
 const photo_t *photos_at(int i);             /* newest first */
 void photos_want_thumbs(int first, int last);
 const uint16_t *photos_thumb(int i);         /* NULL until ready */
+bool photos_is_video(int i);
+int  photos_secs(int i);                     /* length of a video, once its thumbnail is there; else -1 */
 /* Full-screen pictures: i and its neighbours are prepared. failed = can't be decoded. */
 void photos_want_view(int i, int w, int h);  /* i < 0: done, free the memory */
 const uint16_t *photos_view(int i, bool *failed);

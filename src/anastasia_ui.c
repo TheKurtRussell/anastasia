@@ -1862,7 +1862,7 @@ static void tilt_timer_cb(lv_timer_t *t)
     lv_indev_t *in = lv_indev_get_next(NULL);
     /* Never turn under a finger; and hold still while flat or on a diagonal. */
     bool busy = in && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED;
-    int r = busy || anastasia_host_rotlock_get() ? -1 : anastasia_host_tilt();
+    int r = busy || ui_recording() || anastasia_host_rotlock_get() ? -1 : anastasia_host_tilt();
     if (r < 0 || r == s_rotation) { cand = -1; streak = 0; return; }
     if (r != cand) { cand = r; streak = 0; }
     if (++streak >= 3) { cand = -1; streak = 0; rotate_to(r); }

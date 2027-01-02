@@ -11,6 +11,7 @@
 #include "files.h"
 #include "music.h"              /* shared host hooks */
 #include "organizer.h"
+#include "mp4.h"
 
 /* ---- JPEG / EXIF --------------------------------------------------------- */
 static uint32_t rd(const uint8_t *p, int n, bool le) { uint32_t v = 0; for (int i = 0; i < n; i++) v |= (uint32_t)p[le ? i : n - 1 - i] << (8 * i); return v; }
@@ -147,8 +148,10 @@ static int cmp_photo(const void *a, const void *b)
 static bool is_pic(const char *n)
 {
     const char *e = strrchr(n, '.');
-    return e && (!strcasecmp(e, ".jpg") || !strcasecmp(e, ".jpeg") || !strcasecmp(e, ".png"));
+    return e && (!strcasecmp(e, ".jpg") || !strcasecmp(e, ".jpeg") || !strcasecmp(e, ".png") || !strcasecmp(e, ".mp4"));
 }
+static bool is_vid(const char *n) { const char *e = strrchr(n, '.'); return e && !strcasecmp(e, ".mp4"); }
+bool photos_is_video(int i) { const photo_t *p = photos_at(i); return p && is_vid(p->path); }
 static void do_list(void)
 {
     s_load = false;
@@ -183,7 +186,7 @@ static void do_list(void)
 
 /* ---- caches (keyed by id, so they survive the list changing) -------------- */
 #define THUMBS 120
-static struct { _Atomic uint32_t id; uint16_t *px; } s_th[THUMBS];        /* id 0 = empty */
+static struct { _Atomic uint32_t id; uint16_t *px; int secs; } s_th[THUMBS];        /* id 0 = empty */
 static atomic_int s_t0 = 0, s_t1 = -1;
 typedef struct { _Atomic uint32_t id; atomic_bool bad; uint16_t *px; } slot_t;
 static slot_t s_vw[3], s_zm; static atomic_int s_vi = -1, s_vwd, s_vht, s_zi = -1;
@@ -197,6 +200,7 @@ const uint16_t *photos_thumb(int i)
     for (int k = 0; id && k < THUMBS; k++) if (s_th[k].id == id) return s_th[k].px;
     return NULL;
 }
+int photos_secs(int i) { uint32_t id = id_at(i); for (int k = 0; id && k < THUMBS; k++) if (s_th[k].id == id) return s_th[k].secs; return -1; }
 void photos_want_view(int i, int w, int h) { s_vwd = w; s_vht = h; s_vi = i; if (i < 0) s_zi = -1; }
 const uint16_t *photos_view(int i, bool *failed)
 {
@@ -211,7 +215,8 @@ void photos_delete(int i) { s_del = id_at(i); }
 
 static uint8_t *read_file(const char *p, size_t max, size_t *n, bool *whole)
 {
-    struct stat st; *n = 0;
+    struct stat st; *n = 0; *whole = true; int secs;
+    if (is_vid(p)) return mp4_poster(p, n, &secs);              /* its still picture */
     if (stat(p, &st) || st.st_size < 64 || st.st_size > 24 * 1024 * 1024) return NULL;
     size_t len = (size_t)st.st_size; *whole = len <= max; if (len > max) len = max;
     uint8_t *d = anastasia_host_alloc(len); int f = d ? open(p, O_RDONLY) : -1, r = 1;
@@ -235,7 +240,8 @@ static bool step_thumb(void)
         if (!s_th[slot].px && !(s_th[slot].px = anastasia_host_alloc(PHOTO_THUMB * PHOTO_THUMB * 2))) return false;
         /* The embedded thumbnail sits in the first 128 KB; only read it all if there is none. */
         uint32_t id = p->id; size_t n; bool whole, ok = false;
-        uint8_t *d = read_file(p->path, 131072, &n, &whole);
+        s_th[slot].secs = -1; uint8_t *d;
+        if (is_vid(p->path)) { whole = true; d = mp4_poster(p->path, &n, &s_th[slot].secs); } else d = read_file(p->path, 131072, &n, &whole);
         if (d) ok = make_thumb(d, n, s_th[slot].px, whole);
         if (!ok && d && !whole) { free(d); d = read_file(p->path, 24 * 1024 * 1024, &n, &whole); if (d) ok = make_thumb(d, n, s_th[slot].px, true); }
         free(d);

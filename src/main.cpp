@@ -32,6 +32,7 @@
 #include "files.h"
 #include "photos.h"
 #include "crash.h"
+#include "record.h"
 #include "video_slot.h"
 
 /* ---------------------------------------------------------------------------
@@ -368,6 +369,7 @@ static volatile bool g_amp_on = false;
 static uint32_t g_amp_idle = 0;
 enum { CH_ALERT = 0, CH_MUSIC = 1 };      /* speaker channels; they mix */
 static volatile bool g_headphones = false, g_music_wants = false;
+static bool     g_lent     = false;      /* microphones in use: no speaker */
 static bool     g_spk_en   = true, g_alarm = false;
 static SemaphoreHandle_t g_spk_lock = nullptr;
 
@@ -395,6 +397,7 @@ static void route_audio(bool now) {
 /* Loop thread only: switching the codec on and off uses the shared I2C bus. */
 static bool amp_start(void) {
     if (g_amp_on) return true;
+    if (g_lent) return false;
     if (!M5.Speaker.begin()) return false;
     g_spk_en = true; g_amp_idle = millis(); apply_volume();
     route_audio(true);                      /* headphones in: speaker off before the first note */
@@ -403,6 +406,7 @@ static bool amp_start(void) {
 }
 extern "C" void anastasia_host_sound_play(const int16_t *pcm, size_t n, bool loop, bool alarm) {
     if (!g_sound_on || !g_volume || !pcm || !n) return;
+    if (g_lent && alarm) rec_yield_port();  /* an alarm ends a recording; other sounds wait */
     if (!amp_start()) return;
     g_amp_idle = millis();
     apply_volume();
@@ -411,6 +415,12 @@ extern "C" void anastasia_host_sound_play(const int16_t *pcm, size_t n, bool loo
     M5.Speaker.playRaw(pcm, n, 24000, false, loop ? 0 : 1, CH_ALERT, true);
 }
 /* Power the amplifier down shortly after the last sound. */
+bool sound_lend_port(void) {
+    if (g_lent || xSemaphoreTake(g_spk_lock, pdMS_TO_TICKS(400)) != pdTRUE) return false;      /* music waits for it meanwhile */
+    if (g_amp_on) { g_amp_on = false; M5.Speaker.stop(); M5.Speaker.end(); }
+    return g_lent = true;
+}
+void sound_return_port(void) { if (g_lent) { g_lent = false; xSemaphoreGive(g_spk_lock); } }
 static void sound_idle(void) {
     if (g_music_wants) { g_music_wants = false; amp_start(); }
     if (!g_amp_on) return;
@@ -887,5 +897,6 @@ void loop(void) {
     }
     lv_timer_handler();
     sound_idle();
+    rec_loop();
     delay(4);
 }

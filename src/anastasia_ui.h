@@ -124,6 +124,12 @@ void anastasia_host_camera_turn(int r);         /* how the device is held, as in
  * It stays valid until the next call. seq changes with every new frame. */
 void anastasia_host_camera_why(char *out, int len);      /* after CAMERA_FAILED: which step, and the library's words */
 const uint16_t *anastasia_host_camera_frame(uint32_t *seq);
+/* Recording ends up in the camera roll. It stops by itself when the camera closes, an alarm rings or the card is full. */
+enum { VIDEO_IDLE, VIDEO_STARTING, VIDEO_ON, VIDEO_SAVING };
+void anastasia_host_video_start(void);
+void anastasia_host_video_stop(void);
+int  anastasia_host_video_state(int *secs);
+const char *anastasia_host_video_error(void);   /* why the last one failed or ended early; NULL if fine */
 void anastasia_host_camera_shoot(void);         /* ends up in the camera roll (photos.h) */
 
 /* --- Sound ----------------------------------------------------------------- */
