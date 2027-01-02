@@ -29,7 +29,9 @@
 /* ---------------------------------------------------------------------------
  * Orientation — landscape, battery in the RIGHT hand. M5GFX rotation 3 = 270.
  * ------------------------------------------------------------------------- */
-static constexpr uint8_t ROTATION = 3;
+static constexpr uint8_t ROTATION = 3;       /* at boot; anastasia_host_display_rotate changes it */
+static int  s_rot = ROTATION;
+static lv_display_t *s_disp = nullptr;
 static constexpr int32_t SCR_W = 1280;
 static constexpr int32_t SCR_H = 720;
 
@@ -71,12 +73,12 @@ static int s_draw_idx = 1;                 /* back buffer (0 is visible at boot)
 static const size_t  FB_BYTES  = (size_t)SCR_W * SCR_H * 2;
 static constexpr int PANEL_PW = 720, PANEL_PH = 1280;   /* native panel geometry */
 
-/* Rotate one LVGL-space region of the landscape canvas into the portrait DSI
- * frame buffer with the PPA (hardware), placing it at the rotated offset. The
- * CPU-drawn canvas rows are flushed to PSRAM first (PPA reads PSRAM directly).
- * Mirrors DECK//OS's ppa_rotate_region; offsets even-aligned for the PPA. */
+/* Turn one LVGL-space region of the canvas onto the panel (native portrait,
+ * 720x1280) with the PPA hardware. The CPU-drawn canvas rows are flushed to
+ * PSRAM first, because the PPA reads PSRAM directly. Each case must match
+ * M5GFX's touch mapping for the same rotation (Panel_Device::convertRawXY). */
 static void ppa_rot(int32_t rx1, int32_t ry1, int32_t rx2, int32_t ry2, void *out_fb) {
-    const int32_t W = SCR_W, H = SCR_H;          /* input (landscape) picture */
+    const int32_t W = s_rot & 1 ? 1280 : 720, H = s_rot & 1 ? 720 : 1280;      /* the picture LVGL drew */
     int32_t x0 = rx1 < 0 ? 0 : (rx1 & ~1);
     int32_t y0 = ry1 < 0 ? 0 : (ry1 & ~1);
     int32_t x1 = (rx2 | 1) > W - 1 ? W - 1 : (rx2 | 1);
@@ -94,12 +96,20 @@ static void ppa_rot(int32_t rx1, int32_t ry1, int32_t rx2, int32_t ry2, void *ou
     c.in.block_offset_x = (uint32_t)x0; c.in.block_offset_y = (uint32_t)y0;
     c.in.srm_cm         = PPA_SRM_COLOR_MODE_RGB565;
     c.out.buffer        = out_fb;       c.out.buffer_size = FB_BYTES;
-    c.out.pic_w         = (uint32_t)H;  c.out.pic_h = (uint32_t)W;   /* 720x1280 */
-    /* CCW: (x,y)->(y, W-1-x) ; CW: (x,y)->(H-1-y, x) */
-    c.out.block_offset_x = (uint32_t)(s_ppa_dir == 1 ? y0 : H - y0 - h);
-    c.out.block_offset_y = (uint32_t)(s_ppa_dir == 1 ? W - x0 - w : x0);
+    c.out.pic_w         = PANEL_PW;     c.out.pic_h = PANEL_PH;
+    int32_t ox, oy, ccw;
+    switch (s_rot) {
+        case 0:  ox = x0;         oy = y0;         ccw = 0;   break;   /* (x,y) -> (x, y)         */
+        case 1:  ox = H - y0 - h; oy = x0;         ccw = 270; break;   /* (x,y) -> (H-1-y, x)     */
+        case 2:  ox = W - x0 - w; oy = H - y0 - h; ccw = 180; break;   /* (x,y) -> (W-1-x, H-1-y) */
+        default: ox = y0;         oy = W - x0 - w; ccw = 90;  break;   /* (x,y) -> (y, W-1-x)     */
+    }
+    c.out.block_offset_x = (uint32_t)ox;
+    c.out.block_offset_y = (uint32_t)oy;
     c.out.srm_cm        = PPA_SRM_COLOR_MODE_RGB565;
-    c.rotation_angle    = PPA_SRM_ROTATION_ANGLE_90;
+    if (s_ppa_dir == 2 && (ccw & 90)) ccw = 360 - ccw;                 /* a PPA that turns clockwise */
+    c.rotation_angle    = ccw == 0 ? PPA_SRM_ROTATION_ANGLE_0 : ccw == 90 ? PPA_SRM_ROTATION_ANGLE_90
+                        : ccw == 180 ? PPA_SRM_ROTATION_ANGLE_180 : PPA_SRM_ROTATION_ANGLE_270;
     c.scale_x = c.scale_y = 1.0f;
     c.mode              = PPA_TRANS_MODE_BLOCKING;
     ppa_do_scale_rotate_mirror(s_ppa, &c);
@@ -191,7 +201,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 
         /* Hardware-rotate this buffer's accumulated dirty into the frame buffer. */
         if (s_pend_full[s_draw_idx]) {
-            ppa_rot(0, 0, SCR_W - 1, SCR_H - 1, out);
+            ppa_rot(0, 0, lv_display_get_horizontal_resolution(disp) - 1, lv_display_get_vertical_resolution(disp) - 1, out);
         } else {
             for (int i = 0; i < s_pend_n[s_draw_idx]; i++) {
                 drect_t *r = &s_pend[s_draw_idx][i];
@@ -225,8 +235,9 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data) {
     if (read_raw(&rx, &ry)) {
         /* M5Unified returns rotated display coordinates directly; no affine
          * calibration needed (confirmed accurate on device). */
-        if (rx < 0) rx = 0; else if (rx > SCR_W - 1) rx = SCR_W - 1;
-        if (ry < 0) ry = 0; else if (ry > SCR_H - 1) ry = SCR_H - 1;
+        const int32_t w = lv_display_get_horizontal_resolution(s_disp), h = lv_display_get_vertical_resolution(s_disp);
+        if (rx < 0) rx = 0; else if (rx > w - 1) rx = w - 1;
+        if (ry < 0) ry = 0; else if (ry > h - 1) ry = h - 1;
         data->point.x = rx;
         data->point.y = ry;
         data->state   = LV_INDEV_STATE_PRESSED;
@@ -297,6 +308,44 @@ static void temp_task(void *arg) {
         g_temp_c = temperatureRead();
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
+}
+
+/* --- Orientation ---------------------------------------------------------- */
+extern "C" bool anastasia_host_display_rotate(int r) {
+    if (!s_ppa_ok || !s_disp || r < 0 || r > 3) return false;   /* CPU fallback stays landscape */
+    if (r == s_rot) return true;
+    s_rot = r;
+    M5.Display.setRotation(r);                                  /* touch coordinates follow */
+    const int32_t w = r & 1 ? SCR_W : SCR_H, h = r & 1 ? SCR_H : SCR_W;
+    lv_display_set_resolution(s_disp, w, h);
+    /* Same canvas memory, new row length. */
+    lv_display_set_buffers(s_disp, canvas.getBuffer(), NULL, (uint32_t)FB_BYTES, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_obj_invalidate(lv_display_get_screen_active(s_disp));
+    s_cur_n = 0; s_cur_full = false;
+    for (int b = 0; b < NBUF_MAX; b++) { s_pend_n[b] = 0; s_pend_full[b] = true; }
+    return true;
+}
+/* BMI270 as mounted in the Tab5, measured at rest: +X reads 1 g with the dock
+ * edge down, +Y with the USB-C edge down (hardparking/tab5-cyberdeck, hardware
+ * calibration); cross-checked against the panel and touch geometry. */
+extern "C" int anastasia_host_tilt(void) {
+    static float fx = 0, fy = 0; static bool primed = false;
+    float x = 0, y = 0, z = 0;
+    if (!M5.Imu.isEnabled() || !M5.Imu.getAccel(&x, &y, &z)) return -1;
+    if (fabsf(x) > 4 || fabsf(y) > 4) return -1;
+    if (!primed) { fx = x; fy = y; primed = true; }
+    fx += 0.5f * (x - fx); fy += 0.5f * (y - fy);              /* shrug off bumps */
+    const float ax = fabsf(fx), ay = fabsf(fy);
+    if (ax >= 0.5f && ax >= ay + 0.2f) return fx > 0 ? 3 : 1;
+    if (ay >= 0.5f && ay >= ax + 0.2f) return fy > 0 ? 0 : 2;
+    return -1;                                                  /* flat or diagonal: leave it */
+}
+extern "C" int anastasia_host_rotation_load(void) {
+    prefs.begin("anastasia", true); int r = prefs.getInt("rot", ROTATION); prefs.end();
+    return r;
+}
+extern "C" void anastasia_host_rotation_save(int r) {
+    prefs.begin("anastasia", false); prefs.putInt("rot", r); prefs.end();
 }
 
 /* --- Sound ---------------------------------------------------------------- *
@@ -652,7 +701,7 @@ void setup(void) {
     lv_init();
     lv_tick_set_cb(tick_cb);
 
-    lv_display_t *disp = lv_display_create(SCR_W, SCR_H);
+    lv_display_t *disp = s_disp = lv_display_create(SCR_W, SCR_H);
     lv_display_set_flush_cb(disp, flush_cb);
     lv_display_set_buffers(disp, canvas.getBuffer(), NULL,
                            (uint32_t)SCR_W * SCR_H * 2, LV_DISPLAY_RENDER_MODE_DIRECT);

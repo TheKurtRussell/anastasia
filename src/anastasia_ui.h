@@ -98,7 +98,18 @@ void anastasia_host_wifi_set_on(bool on);      /* on: connect + stay; off: radio
 bool anastasia_host_airplane_get(void);
 void anastasia_host_airplane_set(bool on);     /* on: all radios off */
 bool anastasia_host_rotlock_get(void);
-void anastasia_host_rotlock_set(bool on);      /* stored; effective once rotation ships */
+void anastasia_host_rotlock_set(bool on);
+
+/* --- Orientation ---------------------------------------------------------- *
+ * Rotation r: the side of the device that is the bottom of the picture.
+ * 3 = landscape, dock edge down (the default); 1 = landscape, other way up;
+ * 0 = portrait, USB-C edge down; 2 = portrait, other way up. */
+bool anastasia_host_display_rotate(int r);      /* resize LVGL's display + turn the output; false if it can't */
+/* Which r matches how the device is held right now, or -1 if it can't tell
+ * (lying flat, on a diagonal, or no sensor). */
+int  anastasia_host_tilt(void);
+int  anastasia_host_rotation_load(void);        /* the orientation saved with Rotate Lock */
+void anastasia_host_rotation_save(int r);
 
 /* --- Sound ----------------------------------------------------------------- */
 void anastasia_host_sound_play(const int16_t *pcm, size_t samples, bool loop);  /* 24 kHz mono; pcm must stay valid */

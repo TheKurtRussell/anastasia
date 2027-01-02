@@ -13,9 +13,20 @@
 #include "anastasia_ui.h"
 #include "organizer.h"
 
-#define W 1280
-#define H 720
-static uint16_t fb[W * H];
+static int W = 1280, H = 720;          /* swapped by rotation */
+static uint16_t fb[1280 * 720];
+static lv_display_t *g_disp; static int sim_tilt = -1, sim_rot_now = 3, sim_rot_saved = 3;
+bool anastasia_host_display_rotate(int r)
+{
+    sim_rot_now = r; W = r & 1 ? 1280 : 720; H = r & 1 ? 720 : 1280;
+    lv_display_set_resolution(g_disp, W, H);
+    lv_display_set_buffers(g_disp, fb, NULL, sizeof(fb), LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_obj_invalidate(lv_screen_active());
+    return true;
+}
+int anastasia_host_tilt(void) { return sim_tilt; }
+int anastasia_host_rotation_load(void) { return sim_rot_saved; }
+void anastasia_host_rotation_save(int r) { sim_rot_saved = r; }
 
 /* Host hooks are firmware-only; the simulator stubs them (UI falls back to its
  * demo clock, and settings aren't persisted between runs). */
@@ -137,7 +148,7 @@ static lv_obj_t *find_btn(lv_obj_t *o, const char *name)
 static lv_obj_t *g_lbl[2]; static int g_nlbl;
 static void find_display(lv_obj_t *o)      /* the card holding exactly two labels */
 {
-    if (lv_obj_get_child_count(o) == 2 && lv_obj_get_width(o) == 1040) {
+    if (lv_obj_get_child_count(o) == 2 && (lv_obj_get_width(o) == 1040 || lv_obj_get_width(o) == 680) && lv_obj_get_height(o) == 136) {
         g_lbl[0] = lv_obj_get_child(o, 0); g_lbl[1] = lv_obj_get_child(o, 1); g_nlbl = 2; return;
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(o) && !g_nlbl; i++) find_display(lv_obj_get_child(o, i));
@@ -190,6 +201,31 @@ static lv_obj_t *find_type(lv_obj_t *o, const lv_obj_class_t *c)
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) { lv_obj_t *r = find_type(lv_obj_get_child(o, i), c); if (r) return r; }
     return NULL;
 }
+/* Every visible button, label and card must lie inside the screen (scrolling lists excepted),
+ * and no two buttons in the same parent may overlap. */
+static bool fits_screen(lv_obj_t *o)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return true;
+    bool ok = true; uint32_t n = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(o, i); lv_area_t a, b;
+        if (lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) continue;
+        lv_obj_get_coords(c, &a);
+        if (a.x1 < 0 || a.y1 < 0 || a.x2 >= W || a.y2 >= H) { printf("OFF SCREEN %s %d,%d..%d,%d\n", lv_obj_check_type(c, &lv_label_class) ? lv_label_get_text(c) : "object", (int)a.x1, (int)a.y1, (int)a.x2, (int)a.y2); ok = false; }
+        bool scr = lv_obj_has_flag(c, LV_OBJ_FLAG_SCROLLABLE) && (lv_obj_get_scroll_bottom(c) > 0 || lv_obj_get_scroll_top(c) > 0);
+        if (!scr && !lv_obj_check_type(c, &lv_roller_class) && !lv_obj_check_type(c, &lv_textarea_class) && !lv_obj_check_type(c, &lv_slider_class)) ok &= fits_screen(c);
+        bool kb = lv_obj_check_type(c, &lv_keyboard_class);
+        for (uint32_t k = i + 1; k < n && !kb; k++) {
+            lv_obj_t *d = lv_obj_get_child(o, k);
+            if (lv_obj_has_flag(d, LV_OBJ_FLAG_HIDDEN) || lv_obj_check_type(d, &lv_keyboard_class)) continue;
+            bool cb = lv_obj_check_type(c, &lv_button_class), db = lv_obj_check_type(d, &lv_button_class), cl = lv_obj_check_type(c, &lv_label_class), dl = lv_obj_check_type(d, &lv_label_class);
+            if (!(cb || cl) || !(db || dl)) continue;
+            lv_obj_get_coords(d, &b);
+            if (a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2) { printf("OVERLAP '%s' '%s'\n", cl ? lv_label_get_text(c) : lv_label_get_text(lv_obj_get_child(c, 0)), dl ? lv_label_get_text(d) : lv_label_get_text(lv_obj_get_child(d, 0))); ok = false; }
+        }
+    }
+    return ok;
+}
 static void shot(const char *name);
 /* run "cmd;cmd;...":  tap TEXT | open APP | at X,Y[:X2,Y2] | type TEXT | wait SECONDS | clock Y-M-D H:M
  *                     see TEXT | not TEXT | sound 0|1|2 | shot NAME */
@@ -212,6 +248,9 @@ static int run_script(lv_display_t *d, char *script)
             if ((ok = ta != NULL)) { for (char *p = arg; *p; p++) lv_textarea_add_char(ta, *p == '|' ? '\n' : (uint32_t)*p); pump(5); }
         } else if (!strncmp(c, "wait ", 5)) { for (int i = atoi(arg); i > 0; i--) { g_ms += 840; pump(10); } }
         else if (sscanf(c, "clock %d-%d-%d %d:%d", &x, &y, &x2, &h, &mi) == 5) { sim_t = org_day(x, y, x2) * 86400L + h * 3600 + mi * 60 - g_ms / 1000; pump(200); }
+        else if (!strncmp(c, "tilt ", 5)) { sim_tilt = atoi(arg); pump(70); }
+        else if (!strncmp(c, "rot ", 4)) ok = sim_rot_now == atoi(arg);
+        else if (!strncmp(c, "fits", 4)) ok = fits_screen(lv_screen_active()) && fits_screen(lv_layer_top());
         else if (!strncmp(c, "see ", 4)) ok = on_screen(arg) != NULL;
         else if (!strncmp(c, "not ", 4)) ok = on_screen(arg) == NULL;
         else if (!strncmp(c, "sound ", 6)) ok = sim_playing == atoi(arg);
@@ -229,7 +268,7 @@ int main(int argc, char **argv)
     lv_init();
     lv_tick_set_cb(tick_get);
 
-    lv_display_t *d = lv_display_create(W, H);
+    lv_display_t *d = g_disp = lv_display_create(W, H);
     lv_display_set_flush_cb(d, flush_cb);
     lv_display_set_buffers(d, fb, NULL, sizeof(fb), LV_DISPLAY_RENDER_MODE_DIRECT);
 
@@ -238,6 +277,7 @@ int main(int argc, char **argv)
     lv_indev_set_read_cb(indev, sim_indev_read);
     lv_indev_set_display(indev, d);
 
+    if (getenv("SIM_TILT")) sim_tilt = atoi(getenv("SIM_TILT"));
     if (strcmp(which, "run") == 0) sim_t = org_day(2027, 1, 1) * 86400L + 20 * 3600;
     anastasia_build_ui();
     if (strcmp(which, "clock") == 0)         anastasia_sim_goto(1);

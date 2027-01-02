@@ -7,6 +7,7 @@ cd "$(dirname "$0")"
 SIM="$(pwd)"
 
 SRCS=$(find lvgl/src -name '*.c')
+rm -f anastasia_sim
 gcc -O2 -w \
     -I lvgl -I "$SIM" -I ../src -I ../include \
     -DLV_CONF_PATH="\"$SIM/../include/lv_conf.h\"" \

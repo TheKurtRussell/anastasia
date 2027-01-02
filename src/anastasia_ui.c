@@ -50,6 +50,7 @@ static lv_obj_t *s_expr_label, *s_result_label, *s_degbtn_label;   /* calculator
 static lv_obj_t *s_cc, *s_cc_wifi, *s_cc_air, *s_cc_rot, *s_cc_snd;   /* control center */
 static int  s_cc_drag_y0;       /* top-edge drag tracking */
 static bool s_cc_drag_armed;
+static int  s_rotation = 3;     /* see anastasia_host_display_rotate */
 
 static void show_home(void);
 static void show_clock(void);
@@ -65,6 +66,12 @@ static void dashboard_refresh(void);
 static void cc_close(void);
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
+
+int  ui_w(void) { return (int)lv_display_get_horizontal_resolution(lv_display_get_default()) - 40; }
+int  ui_h(void) { return (int)lv_display_get_vertical_resolution(lv_display_get_default()) - 44 - 40; }
+bool ui_portrait(void) { return ui_w() < ui_h(); }
+static void (*s_rebuild)(void), (*s_save)(void);
+void ui_on_rotate(void (*rebuild)(void), void (*save)(void)) { s_rebuild = rebuild; s_save = save; }
 
 /* Scale an RGB hex colour by a factor (for icon gradients). */
 static uint32_t shade(uint32_t c, float f)
@@ -168,6 +175,7 @@ static void clear_content(void)
     s_pages = s_dots = NULL;
     s_expr_label = s_result_label = s_degbtn_label = NULL;
     if (s_content) lv_obj_clean(s_content);
+    ui_on_rotate(show_home, NULL);
 }
 
 static void nav_home_cb(lv_event_t *e)      { (void)e; show_home(); }
@@ -217,7 +225,7 @@ static const app_entry_t APPS[] = {
     { "Settings",   LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings   },
 };
 #define APP_COUNT   ((int)(sizeof(APPS) / sizeof(APPS[0])))
-#define APPS_PER_PAGE 8     /* 4 columns x 2 rows */
+#define APPS_PER_PAGE (ui_portrait() ? 20 : 12)     /* 4 x 5, or 6 x 2 */
 
 static void app_open_cb(lv_event_t *e)
 {
@@ -290,11 +298,13 @@ static void show_home(void)
     for (int p = 0; p < pages; p++) {
         lv_obj_t *tile = lv_tileview_add_tile(s_pages, (uint8_t)p, 0, LV_DIR_HOR);
         lv_obj_set_user_data(tile, (void *)(intptr_t)p);
-        lv_obj_set_style_pad_all(tile, 48, LV_PART_MAIN);
-        lv_obj_set_style_pad_row(tile, 24, LV_PART_MAIN);
-        lv_obj_set_style_pad_column(tile, 44, LV_PART_MAIN);
+        bool pt = ui_portrait();                       /* portrait fills from the top left */
+        lv_obj_set_style_pad_all(tile, pt ? 28 : 48, LV_PART_MAIN);
+        lv_obj_set_style_pad_row(tile, pt ? 48 : 24, LV_PART_MAIN);
+        lv_obj_set_style_pad_column(tile, pt ? 32 : 44, LV_PART_MAIN);
         lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_ROW_WRAP);
-        lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_flex_align(tile, pt ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                              pt ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_CENTER);
         lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
         for (int i = p * APPS_PER_PAGE; i < APP_COUNT && i < (p + 1) * APPS_PER_PAGE; i++)
             app_icon(tile, &APPS[i]);
@@ -375,6 +385,7 @@ static lv_obj_t *make_hand(lv_obj_t *face, int w, uint32_t color)
 static void show_clock(void)
 {
     clear_content();
+    ui_on_rotate(show_clock, NULL);
     back_button(s_content);
 
     if (!g_analog) {
@@ -531,7 +542,7 @@ static void calc_fmt(double v, char *out, size_t n)
 }
 
 /* ---- input + display --------------------------------------------------- */
-#define CALC_TEXT_W 992     /* usable width inside the display card */
+#define CALC_TEXT_W (ui_portrait() ? ui_w() - 48 : 992)     /* usable width inside the display card */
 
 /* Chain on top, answer below. A chain wider than the card keeps its newest end
  * visible. The answer is blank while the expression is incomplete ("2*8+"). */
@@ -627,7 +638,7 @@ static void calc_btn_cb(lv_event_t *e)
 static lv_obj_t *calc_button(lv_obj_t *grid, const char *label, const char *token, uint32_t color)
 {
     lv_obj_t *b = lv_button_create(grid);
-    lv_obj_set_size(b, 156, 88);
+    lv_obj_set_size(b, ui_portrait() ? 126 : 156, ui_portrait() ? 124 : 88);
     lv_obj_set_style_bg_color(b, lv_color_hex(color), LV_PART_MAIN);
     lv_obj_set_style_border_width(b, 0, LV_PART_MAIN);
     lv_obj_set_style_radius(b, 14, LV_PART_MAIN);
@@ -648,19 +659,21 @@ static void show_calculator(void)
 static void calc_build(void)
 {
     clear_content();
+    ui_on_rotate(calc_build, NULL);
     lv_obj_t *bk = back_button(s_content);
     if (!s_calc_committed) calc_preview();
 
     /* Graph key, under Home */
     lv_obj_t *gb = lv_obj_get_parent(calc_button(s_content, "Graph", "GRAPH", theme()->accent));
     lv_obj_set_size(gb, 168, 52);
-    lv_obj_align(gb, LV_ALIGN_TOP_LEFT, 0, 84);
+    if (ui_portrait()) { lv_obj_set_height(gb, 60); lv_obj_align(gb, LV_ALIGN_TOP_RIGHT, 0, 6); }
+    else lv_obj_align(gb, LV_ALIGN_TOP_LEFT, 0, 84);
 
     /* Two-line display. Each line has its own row: 32px chain + 54px answer in
      * a 136px card with 16px padding (104px inside), so they cannot overlap. */
     lv_obj_t *disp = card(s_content);
-    lv_obj_set_size(disp, 1040, 136);
-    lv_obj_align(disp, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_set_size(disp, ui_portrait() ? ui_w() : 1040, 136);
+    lv_obj_align(disp, LV_ALIGN_TOP_RIGHT, 0, ui_portrait() ? 84 : 0);
     lv_obj_clear_flag(disp, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(disp, LV_OBJ_FLAG_CLICKABLE);
     s_expr_label = text(disp, "", theme()->text, &lv_font_montserrat_28);
@@ -668,44 +681,41 @@ static void calc_build(void)
     s_result_label = text(disp, "0", theme()->text, &lv_font_montserrat_48);
     lv_obj_align(s_result_label, LV_ALIGN_BOTTOM_RIGHT, -8, 0);
 
-    /* Scientific keypad: 7 columns x 5 rows. */
+    /* Scientific keypad: 7 columns x 5 rows, or 5 x 7 in portrait. */
     lv_obj_t *grid = lv_obj_create(s_content);
     lv_obj_remove_style_all(grid);
-    lv_obj_set_size(grid, 1164, 488);
-    lv_obj_align(grid, LV_ALIGN_TOP_MID, 0, 148);
+    lv_obj_set_size(grid, ui_portrait() ? ui_w() : 1164, ui_portrait() ? 952 : 488);
+    lv_obj_align(grid, LV_ALIGN_TOP_MID, 0, ui_portrait() ? 236 : 148);
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_gap(grid, 12, LV_PART_MAIN);
     lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
 
-    const uint32_t fn  = 0x636366;             /* functions / utility (grey) */
-    const uint32_t op  = theme()->accent;      /* operators */
-    const uint32_t num = theme()->surface;     /* digits */
-
-    s_degbtn_label = calc_button(grid, s_calc_deg ? "DEG" : "RAD", "DEG", fn);
-    calc_button(grid, "(", "(", fn);    calc_button(grid, ")", ")", fn);
-    calc_button(grid, "C", "C", fn);    calc_button(grid, LV_SYMBOL_BACKSPACE, "B", fn);
-    calc_button(grid, "%", "/100", fn); calc_button(grid, "/", "/", op);
-
-    calc_button(grid, "sin", "sin(", fn); calc_button(grid, "cos", "cos(", fn);
-    calc_button(grid, "tan", "tan(", fn);
-    calc_button(grid, "7", "7", num); calc_button(grid, "8", "8", num);
-    calc_button(grid, "9", "9", num); calc_button(grid, "*", "*", op);
-
-    calc_button(grid, "asin", "asin(", fn); calc_button(grid, "acos", "acos(", fn);
-    calc_button(grid, "atan", "atan(", fn);
-    calc_button(grid, "4", "4", num); calc_button(grid, "5", "5", num);
-    calc_button(grid, "6", "6", num); calc_button(grid, "-", "-", op);
-
-    calc_button(grid, "ln", "ln(", fn); calc_button(grid, "log", "log(", fn);
-    calc_button(grid, "sqrt", "sqrt(", fn);
-    calc_button(grid, "1", "1", num); calc_button(grid, "2", "2", num);
-    calc_button(grid, "3", "3", num); calc_button(grid, "+", "+", op);
-
-    calc_button(grid, "pi", "pi", fn); calc_button(grid, "e", "e", fn);
-    calc_button(grid, "^", "^", fn);
-    calc_button(grid, "0", "0", num); calc_button(grid, ".", ".", num);
-    calc_button(grid, "x", "x", fn);  calc_button(grid, "=", "=", op);
+    typedef struct { const char *label, *token; } ckey_t;
+    static const ckey_t WIDE[35] = {
+        {"DEG","DEG"}, {"(","("}, {")",")"}, {"C","C"}, {LV_SYMBOL_BACKSPACE,"B"}, {"%","/100"}, {"/","/"},
+        {"sin","sin("}, {"cos","cos("}, {"tan","tan("}, {"7","7"}, {"8","8"}, {"9","9"}, {"*","*"},
+        {"asin","asin("}, {"acos","acos("}, {"atan","atan("}, {"4","4"}, {"5","5"}, {"6","6"}, {"-","-"},
+        {"ln","ln("}, {"log","log("}, {"sqrt","sqrt("}, {"1","1"}, {"2","2"}, {"3","3"}, {"+","+"},
+        {"pi","pi"}, {"e","e"}, {"^","^"}, {"0","0"}, {".","."}, {"x","x"}, {"=","="},
+    }, TALL[35] = {
+        {"sin","sin("}, {"cos","cos("}, {"tan","tan("}, {"ln","ln("}, {"log","log("},
+        {"asin","asin("}, {"acos","acos("}, {"atan","atan("}, {"sqrt","sqrt("}, {"^","^"},
+        {"(","("}, {")",")"}, {"pi","pi"}, {"e","e"}, {"%","/100"},
+        {"C","C"}, {"7","7"}, {"8","8"}, {"9","9"}, {"/","/"},
+        {LV_SYMBOL_BACKSPACE,"B"}, {"4","4"}, {"5","5"}, {"6","6"}, {"*","*"},
+        {"x","x"}, {"1","1"}, {"2","2"}, {"3","3"}, {"-","-"},
+        {"DEG","DEG"}, {"0","0"}, {".","."}, {"=","="}, {"+","+"},
+    };
+    for (int i = 0; i < 35; i++) {
+        const ckey_t *k = ui_portrait() ? &TALL[i] : &WIDE[i];
+        bool digit = (k->token[0] >= '0' && k->token[0] <= '9') || k->token[0] == '.';
+        bool oper  = strlen(k->token) == 1 && strchr("+-*/=", k->token[0]);
+        bool deg   = !strcmp(k->token, "DEG");
+        lv_obj_t *l = calc_button(grid, deg && !s_calc_deg ? "RAD" : k->label, k->token,
+                                  digit ? theme()->surface : oper ? theme()->accent : 0x636366);
+        if (deg) s_degbtn_label = l;
+    }
 
     calc_refresh();
     lv_obj_move_foreground(bk);   /* keep Back tappable above everything */
@@ -719,8 +729,7 @@ static void calc_build(void)
  * column and cached: a drag moves the view by whole columns, so only the newly
  * exposed ones are evaluated (the parser runs on software doubles).
  * -------------------------------------------------------------------------- */
-#define GW 1240
-#define GH 560
+static int GW = 1240, GH = 560;        /* set by show_graph to fit the screen */
 
 static lv_obj_t   *s_gr_canvas, *s_gr_read;
 static uint16_t   *s_gr_px;            /* GW*GH pixels, then y cache, then scratch */
@@ -1015,9 +1024,24 @@ static lv_obj_t *graph_button(const char *label, int w, int x, lv_event_cb_t cb,
     return b;
 }
 
+/* Turned: same scale, same centre, same marked point. */
+static void graph_rebuild(void)
+{
+    double ux = s_gr_ux, uy = s_gr_uy, cx = (double)(s_gr_ox + GW / 2) * ux, cy = s_gr_top - GH / 2 * uy;
+    bool tr = s_gr_trace;
+    show_graph();
+    if (!s_gr_canvas) return;
+    s_gr_ux = ux; s_gr_uy = uy; s_gr_trace = tr;
+    s_gr_ox = llround(cx / ux) - GW / 2; s_gr_top = cy + GH / 2 * uy;
+    s_gr_cached = false; graph_render();
+}
+
 static void show_graph(void)
 {
     clear_content();
+    ui_on_rotate(graph_rebuild, NULL);
+    const bool pt = ui_portrait();
+    GW = ui_w(); GH = ui_h() - (pt ? 148 : 76);
     graph_button(LV_SYMBOL_LEFT "  Calculator", 168, 0, graph_back_cb, 0);
 
     const size_t px = (size_t)GW * GH * 2, ys = GW * sizeof(double);
@@ -1029,8 +1053,8 @@ static void show_graph(void)
     s_gr_y = (double *)((uint8_t *)s_gr_px + px); s_gr_tmp = s_gr_y + GW;
 
     lv_obj_t *head = card(s_content);
-    lv_obj_set_size(head, 724, 60);
-    lv_obj_set_pos(head, 180, 6);
+    lv_obj_set_size(head, pt ? GW : 724, 60);
+    lv_obj_set_pos(head, pt ? 0 : 180, pt ? 78 : 6);
     lv_obj_set_style_pad_all(head, 6, LV_PART_MAIN);
     lv_obj_set_style_pad_hor(head, 16, LV_PART_MAIN);
     lv_obj_remove_flag(head, LV_OBJ_FLAG_SCROLLABLE);
@@ -1039,18 +1063,18 @@ static void show_graph(void)
     snprintf(eq, sizeof(eq), "y = %s%s", s_expr, trig ? (s_calc_deg ? "   (degrees)" : "   (radians)") : "");
     lv_obj_t *l = text(head, eq, theme()->text, NULL);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(l, 690, 18); lv_obj_align(l, LV_ALIGN_TOP_LEFT, 0, -2);
+    lv_obj_set_size(l, pt ? GW - 34 : 690, 18); lv_obj_align(l, LV_ALIGN_TOP_LEFT, 0, -2);
     lv_obj_set_style_text_color(l, lv_color_hex(theme()->muted), LV_PART_MAIN);
     s_gr_read = text(head, "", theme()->text, &lv_font_montserrat_28);
     lv_obj_align(s_gr_read, LV_ALIGN_BOTTOM_LEFT, 0, 4);
 
-    graph_button("-", 92, 916, graph_zoom_cb, -1);
-    graph_button("+", 92, 1020, graph_zoom_cb, 1);
-    graph_button("Reset", 116, 1124, graph_zoom_cb, 0);
+    graph_button("-", 92, GW - 324, graph_zoom_cb, -1);
+    graph_button("+", 92, GW - 220, graph_zoom_cb, 1);
+    graph_button("Reset", 116, GW - 116, graph_zoom_cb, 0);
 
     s_gr_canvas = lv_canvas_create(s_content);
     lv_canvas_set_buffer(s_gr_canvas, s_gr_px, GW, GH, LV_COLOR_FORMAT_RGB565);
-    lv_obj_set_pos(s_gr_canvas, 0, 76);
+    lv_obj_set_pos(s_gr_canvas, 0, pt ? 148 : 76);
     lv_obj_add_flag(s_gr_canvas, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(s_gr_canvas, graph_touch_cb, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(s_gr_canvas, graph_delete_cb, LV_EVENT_DELETE, NULL);
@@ -1128,12 +1152,14 @@ static lv_obj_t *settings_row(lv_obj_t *parent, const char *label)
 static void show_settings(void)
 {
     clear_content();
+    ui_on_rotate(show_settings, NULL);
     back_button(s_content);
 
     lv_obj_t *list = lv_obj_create(s_content);
     lv_obj_remove_style_all(list);
-    lv_obj_set_size(list, 620, lv_display_get_vertical_resolution(lv_display_get_default()) - 44 - 64);
-    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 56);
+    int top = ui_portrait() ? 84 : 56;                  /* portrait: start below the Home button */
+    lv_obj_set_size(list, 620, ui_h() + 20 - top);
+    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, top);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_gap(list, 14, LV_PART_MAIN);
     lv_obj_set_style_pad_right(list, 8, LV_PART_MAIN);
@@ -1173,6 +1199,7 @@ static void show_settings(void)
     lv_dropdown_set_options(tz,
         "UTC-8 Pacific\nUTC-7 Mountain\nUTC-6 Central\nUTC-5 Eastern\nUTC-4 Atlantic");
     lv_dropdown_set_selected(tz, g_tz + 8);
+    lv_obj_set_width(tz, 190);
     lv_obj_add_event_cb(tz, tz_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *r4 = settings_row(list, "Set time");
@@ -1228,12 +1255,19 @@ static void set_time_save_cb(lv_event_t *e)
     show_settings();
 }
 
+static int s_set_h = -1, s_set_m;                       /* picked but not saved, kept across a turn */
+static void set_time_keep(void)
+{
+    s_set_h = (int)lv_roller_get_selected(s_roll_h); s_set_m = (int)lv_roller_get_selected(s_roll_m);
+}
 static void show_set_time(void)
 {
     clear_content();
+    ui_on_rotate(show_set_time, set_time_keep);
     back_button(s_content);
 
     anastasia_datetime_t dt; get_now(&dt);
+    if (s_set_h >= 0) { dt.hour = s_set_h; dt.minute = s_set_m; s_set_h = -1; }
 
     lv_obj_t *box = lv_obj_create(s_content);
     lv_obj_remove_style_all(box);
@@ -1281,12 +1315,18 @@ static void wifi_connect_cb(lv_event_t *e)
     anastasia_host_wifi_connect();
 }
 
+static void wifi_pass_keep(void);
+static void wifi_pass_rebuild(void);
+static void wifi_rebuild(void);
+
 /* Password entry for the chosen network. */
 static void wifi_show_password(const char *ssid)
 {
-    clear_content();
+    /* Copy first: ssid usually points into the list that clear_content() frees. */
     strncpy(s_wifi_sel_ssid, ssid, sizeof(s_wifi_sel_ssid) - 1);
     s_wifi_sel_ssid[sizeof(s_wifi_sel_ssid) - 1] = 0;
+    clear_content();
+    ui_on_rotate(wifi_pass_rebuild, wifi_pass_keep);
 
     lv_obj_t *back = lv_button_create(s_content);
     lv_obj_set_style_bg_color(back, lv_color_hex(theme()->surface), LV_PART_MAIN);
@@ -1340,6 +1380,16 @@ static void wifi_show_password(const char *ssid)
     lv_keyboard_set_textarea(kb, s_wifi_pass_ta);
 }
 
+static char s_wifi_typed[80];
+static void wifi_pass_keep(void) { snprintf(s_wifi_typed, sizeof(s_wifi_typed), "%s", lv_textarea_get_text(s_wifi_pass_ta)); }
+static void wifi_pass_rebuild(void)
+{
+    char ssid[sizeof(s_wifi_sel_ssid)]; strcpy(ssid, s_wifi_sel_ssid);
+    wifi_show_password(ssid);
+    lv_textarea_set_text(s_wifi_pass_ta, s_wifi_typed);
+    memset(s_wifi_typed, 0, sizeof(s_wifi_typed));
+}
+
 static void wifi_pick_cb(lv_event_t *e)
 {
     const char *ssid = lv_list_get_button_text(s_wifi_list, lv_event_get_target(e));
@@ -1369,15 +1419,17 @@ static void wifi_rescan_cb(lv_event_t *e)
     anastasia_host_wifi_scan();
 }
 
-static void show_wifi(void)
+static void wifi_screen(void)
 {
     clear_content();
+    ui_on_rotate(wifi_rebuild, NULL);
     back_button(s_content);
 
     lv_obj_t *top = lv_obj_create(s_content);
     lv_obj_remove_style_all(top);
-    lv_obj_set_size(top, 760, LV_SIZE_CONTENT);
-    lv_obj_align(top, LV_ALIGN_TOP_MID, 0, 46);
+    const int w = ui_portrait() ? ui_w() : 760, y = ui_portrait() ? 84 : 46;
+    lv_obj_set_size(top, w, LV_SIZE_CONTENT);
+    lv_obj_align(top, LV_ALIGN_TOP_MID, 0, y);
     lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(top, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_clear_flag(top, LV_OBJ_FLAG_SCROLLABLE);
@@ -1393,10 +1445,14 @@ static void show_wifi(void)
     text(rescan, "Rescan", theme()->text, NULL);
 
     s_wifi_list = lv_list_create(s_content);
-    lv_obj_set_size(s_wifi_list, 760, 470);
-    lv_obj_align(s_wifi_list, LV_ALIGN_TOP_MID, 0, 110);
-
-    s_wifi_filled = false;
+    lv_obj_set_size(s_wifi_list, w, ui_h() - y - 64);
+    lv_obj_align(s_wifi_list, LV_ALIGN_TOP_MID, 0, y + 64);
+    s_wifi_filled = false;                              /* the tick fills it once a scan is done */
+}
+static void wifi_rebuild(void) { wifi_screen(); }      /* turned: keep the networks already found */
+static void show_wifi(void)
+{
+    wifi_screen();
     anastasia_host_wifi_scan();
 }
 
@@ -1449,6 +1505,7 @@ static void dashboard_refresh(void)
 static void show_dashboard(void)
 {
     clear_content();
+    ui_on_rotate(show_dashboard, NULL);
     lv_obj_t *bk = back_button(s_content);
 
     anastasia_sysinfo_t si; anastasia_host_sysinfo(&si);
@@ -1586,6 +1643,7 @@ static void cc_rot_cb(lv_event_t *e)
     (void)e;
     bool on = !anastasia_host_rotlock_get();
     anastasia_host_rotlock_set(on);
+    if (on) anastasia_host_rotation_save(s_rotation);      /* locked means locked, also after a restart */
     cc_style_toggle(s_cc_rot, on);
 }
 static void cc_sound_style(bool on)
@@ -1608,7 +1666,7 @@ static lv_obj_t *cc_toggle(lv_obj_t *parent, const char *icon, const char *label
 {
     lv_obj_t *cell = lv_obj_create(parent);
     lv_obj_remove_style_all(cell);
-    lv_obj_set_size(cell, 128, 118);
+    lv_obj_set_size(cell, ui_portrait() ? 104 : 128, 118);
     lv_obj_set_flex_flow(cell, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(cell, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
@@ -1721,6 +1779,40 @@ static void cc_trigger_cb(lv_event_t *e)
 }
 
 /* ----------------------------------------------------------------------------
+ * Rotation: follow how the device is held, unless Rotate Lock is on
+ * -------------------------------------------------------------------------- */
+static void rotate_to(int r)
+{
+    if (r == s_rotation) return;
+    if (s_save) s_save();
+    void (*rebuild)(void) = s_rebuild;
+    bool cc = s_cc != NULL;
+    cc_close();
+    if (!anastasia_host_display_rotate(r)) { if (cc) open_control_center(); return; }
+    bool reshaped = (r ^ s_rotation) & 1;
+    s_rotation = r;
+    if (reshaped) {                                   /* upside-down needs no new layout */
+        lv_obj_set_height(s_content, ui_h() + 40);
+        rebuild();
+        ui_org_rotated();
+    }
+    if (cc) open_control_center();
+}
+
+static void tilt_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    static int cand = -1, streak;
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    /* Never turn under a finger; and hold still while flat or on a diagonal. */
+    bool busy = in && lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED;
+    int r = busy || anastasia_host_rotlock_get() ? -1 : anastasia_host_tilt();
+    if (r < 0 || r == s_rotation) { cand = -1; streak = 0; return; }
+    if (r != cand) { cand = r; streak = 0; }
+    if (++streak >= 3) { cand = -1; streak = 0; rotate_to(r); }
+}
+
+/* ----------------------------------------------------------------------------
  * Entry point
  * -------------------------------------------------------------------------- */
 void anastasia_build_ui(void)
@@ -1762,6 +1854,11 @@ void anastasia_build_ui(void)
     lv_obj_add_event_cb(trigger, cc_trigger_cb, LV_EVENT_ALL, NULL);
 
     lv_timer_create(tick_cb, 1000, NULL);
+
+    /* Start the right way up. */
+    int r = anastasia_host_rotlock_get() ? anastasia_host_rotation_load() : anastasia_host_tilt();
+    if (r >= 0 && r <= 3) rotate_to(r);
+    lv_timer_create(tilt_timer_cb, 200, NULL);
 }
 
 void anastasia_sim_goto(int which)

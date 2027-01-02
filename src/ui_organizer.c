@@ -132,7 +132,7 @@ static void ta_cb(lv_event_t *e)
 static void keyboard_for(lv_obj_t *parent, lv_obj_t *ta)
 {
     s_kb = lv_keyboard_create(parent);
-    lv_obj_set_size(s_kb, 1240, 300);
+    lv_obj_set_size(s_kb, ui_w(), 300);
     lv_obj_align(s_kb, LV_ALIGN_BOTTOM_MID, 0, 0);
     ui_dark_keyboard(s_kb);
     lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
@@ -196,10 +196,10 @@ static void ed_save_cb(lv_event_t *e)
     if (!org_save_item(&s_ed, now_min())) { lv_label_set_text(s_ed_msg, "The list is full. Delete something first."); return; }
     s_ed_back();
 }
-static lv_obj_t *ed_roller(lv_obj_t *p, const char *opts, int sel, int x, int w, lv_roller_mode_t mode)
+static lv_obj_t *ed_roller(lv_obj_t *p, const char *opts, int sel, int x, int y, int w)
 {
     lv_obj_t *r = lv_roller_create(p);
-    lv_roller_set_options(r, opts, mode);
+    lv_roller_set_options(r, opts, LV_ROLLER_MODE_NORMAL);
     skin(r);
     lv_obj_set_style_text_font(r, F28, 0);
     lv_obj_set_style_text_line_space(r, 22, 0);
@@ -209,13 +209,13 @@ static lv_obj_t *ed_roller(lv_obj_t *p, const char *opts, int sel, int x, int w,
     lv_roller_set_visible_row_count(r, 5);
     lv_roller_set_selected(r, (uint32_t)sel, LV_ANIM_OFF);
     lv_obj_set_width(r, w);
-    lv_obj_set_pos(r, x, 0);
+    lv_obj_set_pos(r, x, y);
     lv_obj_add_event_cb(r, ed_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     return r;
 }
-static lv_obj_t *ed_dropdown(lv_obj_t *p, const char *name, const char *opts, int sel, int y)
+static lv_obj_t *ed_dropdown(lv_obj_t *p, const char *name, const char *opts, int sel, int x, int y, int w)
 {
-    lv_obj_t *l = ui_text(p, name, TH->muted, F20); lv_obj_set_pos(l, 820, y);
+    lv_obj_t *l = ui_text(p, name, TH->muted, F20); lv_obj_set_pos(l, x, y);
     lv_obj_t *d = lv_dropdown_create(p);
     lv_dropdown_set_options(d, opts); lv_dropdown_set_selected(d, (uint32_t)sel);
     skin(d);
@@ -224,21 +224,36 @@ static lv_obj_t *ed_dropdown(lv_obj_t *p, const char *name, const char *opts, in
     skin(dl); lv_obj_set_style_text_font(dl, F20, 0); lv_obj_set_style_text_line_space(dl, 24, 0);
     lv_obj_set_style_max_height(dl, 420, 0);
     lv_obj_set_style_bg_color(dl, lv_color_hex(TH->accent), LV_PART_SELECTED | LV_STATE_CHECKED);
-    lv_obj_set_pos(d, 820, y + 30); lv_obj_set_width(d, 420);
+    lv_obj_set_pos(d, x, y + 30); lv_obj_set_width(d, w);
     lv_obj_add_event_cb(d, ed_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     return d;
 }
 
+static bool s_ed_kb;
+static void ed_keep(void)                               /* turned: keep everything typed and picked */
+{
+    ed_read();
+    snprintf(s_ed.title, sizeof(s_ed.title), "%s", lv_textarea_get_text(s_ed_title));
+    s_ed_kb = !lv_obj_has_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+}
+static void ed_build(void);
 static void show_editor(const org_item_t *it, void (*back)(void))
 {
     s_ed = *it; s_ed_back = back;
+    s_ed_kb = !s_ed.id;                                 /* a new item starts with its title */
+    ed_build();
+}
+static void ed_build(void)
+{
     lv_obj_t *c = ui_begin();
+    ui_on_rotate(ed_build, ed_keep);
+    const int W = ui_w(); const bool pt = ui_portrait();
     button(c, LV_SYMBOL_LEFT "  Cancel", 0, 6, 168, 60, TH->surface, TH->text, ed_cancel_cb, NULL);
     bool rem = s_ed.kind == ORG_REMINDER;
     char head[32]; snprintf(head, sizeof(head), "%s %s", s_ed.id ? "Edit" : "New", rem ? "reminder" : "event");
     lv_obj_align(ui_text(c, head, TH->text, F28), LV_ALIGN_TOP_MID, 0, 18);
-    button(c, "Save", 1092, 6, 148, 60, TH->accent, 0xFFFFFF, ed_save_cb, NULL);
-    if (s_ed.id) button(c, LV_SYMBOL_TRASH "  Delete", 928, 6, 152, 60, TH->surface, RED, ed_delete_cb, NULL);
+    button(c, "Save", W - 148, 6, 148, 60, TH->accent, 0xFFFFFF, ed_save_cb, NULL);
+    if (s_ed.id) button(c, LV_SYMBOL_TRASH "  Delete", pt ? 0 : 928, pt ? 1000 : 6, pt ? W : 152, 60, TH->surface, RED, ed_delete_cb, NULL);
 
     s_ed_title = lv_textarea_create(c);
     lv_textarea_set_one_line(s_ed_title, true);
@@ -247,7 +262,7 @@ static void show_editor(const org_item_t *it, void (*back)(void))
     skin(s_ed_title);
     lv_obj_set_style_text_font(s_ed_title, F28, 0);
     lv_obj_set_style_pad_all(s_ed_title, 16, 0);
-    lv_obj_set_pos(s_ed_title, 0, 84); lv_obj_set_width(s_ed_title, 1240);
+    lv_obj_set_pos(s_ed_title, 0, 84); lv_obj_set_width(s_ed_title, W);
     lv_textarea_set_text(s_ed_title, s_ed.title);
 
     int y = 164;
@@ -261,7 +276,7 @@ static void show_editor(const org_item_t *it, void (*back)(void))
         lv_obj_add_event_cb(sw, ed_dated_cb, LV_EVENT_VALUE_CHANGED, NULL);
     }
     y += 64;
-    s_ed_when = plain(c, 0, y, 1240, 330);
+    s_ed_when = plain(c, 0, y, W, pt ? 670 : 330);
     if (!s_ed.dated) lv_obj_add_flag(s_ed_when, LV_OBJ_FLAG_HIDDEN);
 
     int yy, mm, dd; org_civil(s_ed.when / 1440, &yy, &mm, &dd);
@@ -273,19 +288,22 @@ static void show_editor(const org_item_t *it, void (*back)(void))
     p = 0; for (int i = 1; i <= 12; i++) p += snprintf(hours + p, sizeof(hours) - p, i > 1 ? "\n%d" : "%d", i);
     p = 0; for (int i = 0; i < 60; i++) p += snprintf(mins + p, sizeof(mins) - p, i ? "\n%02d" : "%02d", i);
     int h = s_ed.when % 1440 / 60;
-    s_ed_roll[R_MON]  = ed_roller(s_ed_when, "Jan\nFeb\nMar\nApr\nMay\nJun\nJul\nAug\nSep\nOct\nNov\nDec", mm - 1, 0, 120, LV_ROLLER_MODE_NORMAL);
-    s_ed_roll[R_DAY]  = ed_roller(s_ed_when, days, dd - 1, 128, 96, LV_ROLLER_MODE_NORMAL);
-    s_ed_roll[R_YEAR] = ed_roller(s_ed_when, years, yy - s_ed_year0, 232, 130, LV_ROLLER_MODE_NORMAL);
-    s_ed_roll[R_HOUR] = ed_roller(s_ed_when, hours, (h + 11) % 12, 410, 96, LV_ROLLER_MODE_NORMAL);
-    s_ed_roll[R_MIN]  = ed_roller(s_ed_when, mins, s_ed.when % 60, 514, 96, LV_ROLLER_MODE_NORMAL);
-    s_ed_roll[R_AMPM] = ed_roller(s_ed_when, "AM\nPM", h >= 12, 618, 110, LV_ROLLER_MODE_NORMAL);
-    s_ed_rep   = ed_dropdown(s_ed_when, "Repeat", REPEAT_OPTS, s_ed.repeat, 0);
-    s_ed_alert = ed_dropdown(s_ed_when, "Alarm", ALERT_OPTS, s_ed.alert, 120);
+    /* One row of rollers beside the dropdowns; in portrait, date over time over dropdowns. */
+    const char *opts[6] = { "Jan\nFeb\nMar\nApr\nMay\nJun\nJul\nAug\nSep\nOct\nNov\nDec", days, years, hours, mins, "AM\nPM" };
+    const int sel[6] = { mm - 1, dd - 1, yy - s_ed_year0, (h + 11) % 12, s_ed.when % 60, h >= 12 };
+    static const int16_t WX[6] = { 0, 128, 232, 410, 514, 618 }, WW[6] = { 120, 96, 130, 96, 96, 110 };
+    static const int16_t TX[6] = { 0, 232, 464, 0, 232, 464 };
+    for (int i = 0; i < 6; i++)
+        s_ed_roll[i] = pt ? ed_roller(s_ed_when, opts[i], sel[i], TX[i], i < 3 ? 0 : 280, 216)
+                          : ed_roller(s_ed_when, opts[i], sel[i], WX[i], 0, WW[i]);
+    s_ed_rep   = ed_dropdown(s_ed_when, "Repeat", REPEAT_OPTS, s_ed.repeat, pt ? 0 : 820, pt ? 566 : 0, pt ? 332 : 420);
+    s_ed_alert = ed_dropdown(s_ed_when, "Alarm", ALERT_OPTS, s_ed.alert, pt ? 348 : 820, pt ? 566 : 120, pt ? 332 : 420);
 
-    s_ed_msg = ui_text(c, "", TH->muted, F20); lv_obj_set_pos(s_ed_msg, 16, 590);
+    s_ed_msg = ui_text(c, "", TH->muted, F20); lv_obj_set_pos(s_ed_msg, 16, pt ? 912 : 590);
+    lv_obj_set_width(s_ed_msg, W - 32);
     ed_status();
     keyboard_for(c, s_ed_title);
-    if (!s_ed.id) { lv_obj_add_state(s_ed_title, LV_STATE_FOCUSED); kb_show(s_ed_title, true); }
+    if (s_ed_kb) { lv_obj_add_state(s_ed_title, LV_STATE_FOCUSED); kb_show(s_ed_title, true); }
 }
 
 static void new_item(int kind, int32_t day, void (*back)(void))
@@ -339,11 +357,11 @@ static void cal_agenda(void)
         lv_obj_t *bar = plain(c, 0, 14, 6, 50);
         lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0); lv_obj_set_style_radius(bar, 3, 0);
         lv_obj_set_style_bg_color(bar, lv_color_hex(it->kind == ORG_EVENT ? TH->accent : ORANGE), 0);
-        line(c, it->title, 20, 14, 370, it->done ? TH->muted : TH->text, F20);
+        line(c, it->title, 20, 14, ui_portrait() ? 640 : 370, it->done ? TH->muted : TH->text, F20);
         fmt_time(it->when, t, sizeof(t));
         snprintf(b, sizeof(b), "%s%s%s%s%s", it->done ? LV_SYMBOL_OK "  " : "", t, it->repeat ? "   " : "", REPEAT_TAG[it->repeat],
                  it->alert && !it->done ? "   " LV_SYMBOL_BELL : "");
-        line(c, b, 20, 46, 370, TH->muted, &lv_font_montserrat_14);
+        line(c, b, 20, 46, ui_portrait() ? 640 : 370, TH->muted, &lv_font_montserrat_14);
     }
     if (!n) { lv_obj_t *l = ui_text(s_cal_list, "Nothing planned", TH->muted, F20); lv_obj_set_style_pad_top(l, 12, 0); }
     lv_obj_scroll_to_y(s_cal_list, 0, LV_ANIM_OFF);
@@ -377,25 +395,29 @@ static void cal_today_cb(lv_event_t *e) { (void)e; cal_today(); cal_draw(); }
 static void cal_draw(void)
 {
     lv_obj_t *c = ui_begin();
+    ui_on_rotate(cal_draw, NULL);
     s_refresh = cal_draw;
     ui_back_home(c);
-    button(c, LV_SYMBOL_LEFT, 200, 6, 72, 60, TH->surface, TH->text, cal_step_cb, (void *)-1);
-    button(c, LV_SYMBOL_RIGHT, 728, 6, 72, 60, TH->surface, TH->text, cal_step_cb, (void *)1);
+    /* Landscape: month on the left, the day's plans on the right. Portrait: below. */
+    const bool pt = ui_portrait(); const int W = ui_w();
+    const int cw = pt ? 97 : 114, ch = pt ? 84 : 87, gy = pt ? 190 : 116, hy = pt ? 84 : 6;
+    button(c, LV_SYMBOL_LEFT, pt ? 0 : 200, hy, 72, 60, TH->surface, TH->text, cal_step_cb, (void *)-1);
+    button(c, LV_SYMBOL_RIGHT, pt ? W - 72 : 728, hy, 72, 60, TH->surface, TH->text, cal_step_cb, (void *)1);
     char b[32]; snprintf(b, sizeof(b), "%s %d", MON[s_cal_m - 1], s_cal_y);
     lv_obj_t *t = ui_text(c, b, TH->text, F28);
-    lv_obj_set_pos(t, 280, 20); lv_obj_set_width(t, 440); lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
-    button(c, "Today", 832, 6, 128, 60, TH->surface, TH->text, cal_today_cb, NULL);
-    button(c, LV_SYMBOL_PLUS "  New event", 1040, 6, 200, 60, TH->accent, 0xFFFFFF, cal_add_cb, NULL);
+    lv_obj_set_pos(t, pt ? 80 : 280, hy + 14); lv_obj_set_width(t, pt ? W - 160 : 440); lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
+    button(c, "Today", pt ? 340 : 832, 6, 128, 60, TH->surface, TH->text, cal_today_cb, NULL);
+    button(c, LV_SYMBOL_PLUS "  New event", W - 200, 6, 200, 60, TH->accent, 0xFFFFFF, cal_add_cb, NULL);
 
     for (int i = 0; i < 7; i++) {
-        lv_obj_t *l = line(c, "", i * 114, 84, 110, TH->muted, F20);
+        lv_obj_t *l = line(c, "", i * cw, gy - 32, cw - 4, TH->muted, F20);
         lv_label_set_text_fmt(l, "%.3s", DOW[i]); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     int32_t first = cal_first();
     for (int i = 0; i < 42; i++) {
         lv_obj_t *cell = lv_obj_create(c); s_cal_cell[i] = cell;
         lv_obj_remove_style_all(cell);
-        lv_obj_set_pos(cell, (i % 7) * 114, 116 + (i / 7) * 87); lv_obj_set_size(cell, 110, 83);
+        lv_obj_set_pos(cell, (i % 7) * cw, gy + (i / 7) * ch); lv_obj_set_size(cell, cw - 4, ch - 4);
         lv_obj_set_style_radius(cell, 16, 0);
         lv_obj_remove_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(cell, cal_day_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
@@ -406,15 +428,15 @@ static void cal_draw(void)
         for (int k = 0; k < org_count() && n < 3; k++)
             if (org_occurs_on(org_at(k), first + i)) dot[n++] = org_at(k)->kind == ORG_EVENT ? TH->accent : ORANGE;
         for (int k = 0; k < n; k++) {
-            lv_obj_t *o = plain(cell, 55 - (n * 14 - 4) / 2 + k * 14, 58, 10, 10);
+            lv_obj_t *o = plain(cell, (cw - 4) / 2 - (n * 14 - 4) / 2 + k * 14, 58, 10, 10);
             lv_obj_set_style_radius(o, 5, 0); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
             lv_obj_set_style_bg_color(o, lv_color_hex(dot[k]), 0);
             lv_obj_set_style_border_width(o, 1, 0); lv_obj_set_style_border_color(o, lv_color_hex(TH->bg), 0);
         }
         cal_style_cell(i);
     }
-    s_cal_head = ui_text(c, "", TH->text, F20); lv_obj_set_pos(s_cal_head, 832, 84);
-    s_cal_list = list_box(c, 832, 118, 408, 518, 10);
+    s_cal_head = ui_text(c, "", TH->text, F20); lv_obj_set_pos(s_cal_head, pt ? 4 : 832, pt ? 712 : 84);
+    s_cal_list = pt ? list_box(c, 0, 748, W, ui_h() - 748, 10) : list_box(c, 832, 118, 408, 518, 10);
     cal_agenda();
 }
 void show_calendar(void)
@@ -445,15 +467,17 @@ static void rem_check_cb(lv_event_t *e)
 void show_reminders(void)
 {
     lv_obj_t *c = ui_begin();
+    const int W = ui_w(), w = W < 1000 ? W : 1000;
+    ui_on_rotate(show_reminders, NULL);
     s_refresh = show_reminders;
     ui_back_home(c);
     lv_obj_align(ui_text(c, "Reminders", TH->text, F28), LV_ALIGN_TOP_MID, 0, 18);
-    button(c, LV_SYMBOL_PLUS "  New", 1072, 6, 168, 60, TH->accent, 0xFFFFFF, rem_add_cb, NULL);
+    button(c, LV_SYMBOL_PLUS "  New", W - 168, 6, 168, 60, TH->accent, 0xFFFFFF, rem_add_cb, NULL);
 
     static int idx[ORG_MAX_ITEMS]; int n = 0;
     for (int i = 0; i < org_count(); i++) if (org_at(i)->kind == ORG_REMINDER) idx[n++] = i;
     s_sort_now = now_min(); qsort(idx, (size_t)n, sizeof(int), cmp_rem);
-    lv_obj_t *list = s_rem_list = list_box(c, 120, 84, 1000, 552, 10);
+    lv_obj_t *list = s_rem_list = list_box(c, (W - w) / 2, 84, w, ui_h() - 84, 10);
     for (int k = 0; k < n; k++) {
         org_item_t *it = org_at(idx[k]);
         lv_obj_t *row = row_card(list, 84, rem_open_cb, AS_ID(it->id));
@@ -469,14 +493,14 @@ void show_reminders(void)
         if (it->done) lv_obj_center(ui_text(ck, LV_SYMBOL_OK, 0xFFFFFF, F20));
 
         int32_t t = org_shown_time(it, s_sort_now);
-        lv_obj_t *l = line(row, it->title, 88, t == ORG_NEVER ? 30 : 16, 880, it->done ? TH->muted : TH->text, F20);
+        lv_obj_t *l = line(row, it->title, 88, t == ORG_NEVER ? 30 : 16, w - 120, it->done ? TH->muted : TH->text, F20);
         if (it->done) lv_obj_set_style_text_decor(l, LV_TEXT_DECOR_STRIKETHROUGH, 0);
         if (t != ORG_NEVER) {
             char d[32], tm[16], b[96]; bool late = !it->done && t < s_sort_now;
             fmt_day(t / 1440, s_sort_now / 1440, d, sizeof(d)); fmt_time(t, tm, sizeof(tm));
             snprintf(b, sizeof(b), "%s, %s%s%s%s%s", d, tm, it->repeat ? "   " : "", REPEAT_TAG[it->repeat],
                      late ? "   Overdue" : "", it->alert && !it->done && !late ? "   " LV_SYMBOL_BELL : "");
-            line(row, b, 88, 50, 880, late ? RED : TH->muted, &lv_font_montserrat_14);
+            line(row, b, 88, 50, w - 120, late ? RED : TH->muted, &lv_font_montserrat_14);
         }
     }
     if (!n) lv_obj_align(ui_text(c, "No reminders yet. Tap New to add one.", TH->muted, F20), LV_ALIGN_CENTER, 0, 0);
@@ -526,11 +550,12 @@ static void note_del_cb(lv_event_t *e)
     s_note_id = org_note_count() ? org_note_at(0)->id : 0;
     show_notes();
 }
-static void note_kb(bool open)
+static void note_kb(bool open)                         /* make room for the keyboard */
 {
     if (!s_note_ta) return;
-    lv_obj_set_height(s_note_ta, open ? 244 : 552);
-    lv_obj_set_height(s_note_list, open ? 244 : 552);
+    const int top = ui_portrait() ? 360 : 84, h = ui_h() - top - (open ? 308 : 0);
+    lv_obj_set_height(s_note_ta, h);
+    if (!ui_portrait()) lv_obj_set_height(s_note_list, h);
     if (open) { lv_obj_update_layout(s_note_ta); lv_textarea_set_cursor_pos(s_note_ta, (int32_t)lv_textarea_get_cursor_pos(s_note_ta)); }
     else { note_commit(false); note_list_fill(); }
 }
@@ -545,24 +570,42 @@ static void note_list_fill(void)
         if (sel) lv_obj_set_style_bg_color(c, lv_color_hex(TH->accent), 0);
         const char *s = n->text + strspn(n->text, " \n");
         char t[64]; snprintf(t, sizeof(t), "%.*s", (int)strcspn(s, "\n") < 60 ? (int)strcspn(s, "\n") : 60, s);
-        line(c, t, 16, 14, 316, sel ? 0xFFFFFF : TH->text, F20);
+        line(c, t, 16, 14, ui_portrait() ? 640 : 316, sel ? 0xFFFFFF : TH->text, F20);
         fmt_day(n->updated / 1440, today, t, sizeof(t));
-        line(c, t, 16, 46, 316, sel ? 0xFFFFFF : TH->muted, &lv_font_montserrat_14);
+        line(c, t, 16, 46, ui_portrait() ? 640 : 316, sel ? 0xFFFFFF : TH->muted, &lv_font_montserrat_14);
     }
     if (!org_note_count()) lv_obj_set_style_pad_all(ui_text(s_note_list, "No notes yet", TH->muted, F20), 12, 0);
     if (s_note_id) lv_obj_remove_flag(s_note_del, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_note_del, LV_OBJ_FLAG_HIDDEN);
 }
+/* Turned mid-sentence: same note, same cursor, keyboard still up. */
+static int32_t s_note_cur; static bool s_note_kbopen;
+static void note_keep(void)
+{
+    s_note_cur = (int32_t)lv_textarea_get_cursor_pos(s_note_ta);
+    s_note_kbopen = !lv_obj_has_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+}
+static void note_rebuild(void)
+{
+    bool blank = !*lv_textarea_get_text(s_note_ta);     /* a new note, nothing typed yet */
+    show_notes();
+    if (blank) { note_load(0); note_list_fill(); }
+    lv_textarea_set_cursor_pos(s_note_ta, s_note_cur);
+    if (s_note_kbopen) { lv_obj_add_state(s_note_ta, LV_STATE_FOCUSED); kb_show(s_note_ta, true); }
+}
 void show_notes(void)
 {
     lv_obj_t *c = ui_begin();
+    ui_on_rotate(note_rebuild, note_keep);
+    const int W = ui_w(); const bool pt = ui_portrait();
     ui_back_home(c);
-    lv_obj_align(ui_text(c, "Notes", TH->text, F28), LV_ALIGN_TOP_MID, 0, 18);
-    s_note_del = button(c, LV_SYMBOL_TRASH "  Delete", 896, 6, 160, 60, TH->surface, RED, note_del_cb, NULL);
-    button(c, LV_SYMBOL_PLUS "  New", 1072, 6, 168, 60, TH->accent, 0xFFFFFF, note_new_cb, NULL);
-    s_note_list = list_box(c, 0, 84, 348, 552, 8);
+    lv_obj_t *head = ui_text(c, "Notes", TH->text, F28);
+    lv_obj_align(head, pt ? LV_ALIGN_TOP_LEFT : LV_ALIGN_TOP_MID, pt ? 200 : 0, 18);
+    s_note_del = button(c, LV_SYMBOL_TRASH "  Delete", W - 344, 6, 160, 60, TH->surface, RED, note_del_cb, NULL);
+    button(c, LV_SYMBOL_PLUS "  New", W - 168, 6, 168, 60, TH->accent, 0xFFFFFF, note_new_cb, NULL);
+    s_note_list = list_box(c, 0, 84, pt ? W : 348, pt ? 260 : 552, 8);
 
     s_note_ta = lv_textarea_create(c);
-    lv_obj_set_pos(s_note_ta, 364, 84); lv_obj_set_size(s_note_ta, 876, 552);
+    lv_obj_set_pos(s_note_ta, pt ? 0 : 364, pt ? 360 : 84); lv_obj_set_size(s_note_ta, pt ? W : 876, ui_h() - (pt ? 360 : 84));
     lv_textarea_set_max_length(s_note_ta, ORG_NOTE_LEN);
     lv_textarea_set_placeholder_text(s_note_ta, "Tap here to write");
     skin(s_note_ta);
@@ -600,11 +643,11 @@ static void al_close(void)
 static void al_snooze_cb(lv_event_t *e)  { (void)e; if (s_al && al_ready()) { org_snooze(s_al_id, now_min(), 10); al_close(); } }
 static void al_dismiss_cb(lv_event_t *e) { if (s_al && al_ready()) { org_dismiss(s_al_id, now_min(), lv_event_get_user_data(e) != NULL); al_close(); } }
 
-static void al_open(org_item_t *it, int32_t at, int32_t occ, int32_t now)
+static bool s_al_missed; static int32_t s_al_occ;
+static void al_build(org_item_t *it)
 {
-    ui_close_control_center();
-    bool missed = now - at > 10, rem = it->kind == ORG_REMINDER;
-    s_al_id = it->id; s_al_since = lv_tick_get(); s_al_loop = !missed;
+    bool missed = s_al_missed, rem = it->kind == ORG_REMINDER; int32_t occ = s_al_occ, now = now_min();
+    const int cw = ui_portrait() ? 680 : 820, tw = cw - 60;
 
     s_al = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_al);
@@ -613,26 +656,40 @@ static void al_open(org_item_t *it, int32_t at, int32_t occ, int32_t now)
     lv_obj_remove_flag(s_al, LV_OBJ_FLAG_SCROLLABLE);        /* clickable: blocks everything behind it */
 
     lv_obj_t *c = ui_card(s_al);
-    lv_obj_set_size(c, 820, 400); lv_obj_center(c);
+    lv_obj_set_size(c, cw, 400); lv_obj_center(c);
     lv_obj_set_style_radius(c, 32, 0); lv_obj_set_style_pad_all(c, 0, 0);
     lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
     uint32_t col = rem ? ORANGE : TH->accent;
     char b[64], t[16], d[32];
     snprintf(b, sizeof(b), LV_SYMBOL_BELL "  %s%s", missed ? "Missed " : "", rem ? (missed ? "reminder" : "Reminder") : (missed ? "event" : "Event"));
     lv_obj_align(ui_text(c, b, col, F28), LV_ALIGN_TOP_MID, 0, 34);
-    lv_obj_t *l = ui_text(c, it->title, TH->text, strlen(it->title) <= 26 ? F48 : F28);
+    lv_point_t sz; lv_text_get_size(&sz, it->title, F48, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    bool big = sz.x <= tw;
+    lv_obj_t *l = ui_text(c, it->title, TH->text, big ? F48 : F28);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(l, 740, strlen(it->title) <= 26 ? 58 : 100); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_size(l, tw, big ? 58 : 100); lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 94);
     fmt_day(occ / 1440, now / 1440, d, sizeof(d)); fmt_time(occ, t, sizeof(t));
     snprintf(b, sizeof(b), "%s, %s", d, t);
     lv_obj_align(ui_text(c, b, TH->muted, F28), LV_ALIGN_TOP_MID, 0, 204);
 
-    uint32_t grey = 0x48484A; int w = rem ? 236 : 360, x = rem ? 38 : 42;
+    uint32_t grey = 0x48484A; int n = rem ? 3 : 2, w = (cw - 56 - 16 * (n - 1)) / n, x = 28;
     button(c, "Snooze 10 min", x, 286, w, 80, grey, 0xFFFFFF, al_snooze_cb, NULL);
     button(c, "Dismiss", x + w + 16, 286, w, 80, rem ? grey : col, 0xFFFFFF, al_dismiss_cb, NULL);
     if (rem) button(c, LV_SYMBOL_OK "  Mark done", x + 2 * (w + 16), 286, w, 80, col, 0xFFFFFF, al_dismiss_cb, (void *)1);
+}
+static void al_open(org_item_t *it, int32_t at, int32_t occ, int32_t now)
+{
+    ui_close_control_center();
+    s_al_missed = now - at > 10; s_al_occ = occ;
+    s_al_id = it->id; s_al_since = lv_tick_get(); s_al_loop = !s_al_missed;
+    al_build(it);
     play(anastasia_host_alarm_tone_get(), s_al_loop);
+}
+void ui_org_rotated(void)
+{
+    org_item_t *it = s_al ? org_find(s_al_id) : NULL;
+    if (it) { lv_obj_delete(s_al); al_build(it); }
 }
 
 /* ---- hooks from the shell ------------------------------------------------ */
