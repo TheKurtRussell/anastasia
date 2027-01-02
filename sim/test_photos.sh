@@ -15,6 +15,7 @@ for n in ('broken.jpg',): os.utime(f'{C}/Photos/{n}',(1.6e9,1.6e9))
 PY
 cp $T/up.png $C/Photos/sub/deep.png; cp $T/up.png $C/DCIM/shot.png; touch -d 2020-01-01 $C/Photos/sub/deep.png $C/DCIM/shot.png; echo hi > $C/Photos/notes.txt; echo junk > $C/Photos/._junk.jpg
 convert $T/up.png -resize 1280x720! $T/src.jpg; convert $T/up.png -resize 160x96! -strip $T/small.jpg; cp -r $C $T/card2
+gcc -g -fsanitize=address,undefined -w -DVIDEO_SLOT_TEST -Ivfsstub -I../src test_video_slot.c ../src/video_slot.c -o /tmp/tv && /tmp/tv || bad=1
 gcc -g -O1 -fsanitize=address,undefined -w -I../src test_photos.c ../src/photos.c ../src/files.c ../src/music.c ../src/organizer.c -lm -o /tmp/tp && ASAN_OPTIONS=detect_leaks=0 timeout 120 /tmp/tp $C $T || bad=1
 # the apps (test card: 7 pictures, one broken)
 export SIM_STORE=$(mktemp -d) SIM_CARD=$T/card2

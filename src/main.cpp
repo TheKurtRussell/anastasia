@@ -32,6 +32,7 @@
 #include "files.h"
 #include "photos.h"
 #include "crash.h"
+#include "video_slot.h"
 
 /* ---------------------------------------------------------------------------
  * Orientation — landscape, battery in the RIGHT hand. M5GFX rotation 3 = 270.
@@ -783,6 +784,7 @@ static void seed_rtc_if_unset(void) {
 
 void setup(void) {
     crash_begin();
+    video_slot_begin();         /* before storage, the card and Wi-Fi take theirs */
     auto cfg = M5.config();
     /* Ask the DSI panel for three frame buffers BEFORE init so we can page-flip
      * without waiting for vsync (tear-free + responsive). Only changes buffer
