@@ -12,6 +12,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define FILES_MAX   2000                    /* entries shown per folder */
 #define FILES_PATH  512
@@ -59,4 +62,7 @@ bool files_step(void);                      /* false = nothing to do */
 
 /* Supplied by the host */
 bool anastasia_host_card_space(uint64_t *total, uint64_t *free);
+#ifdef __cplusplus
+}
+#endif
 #endif
