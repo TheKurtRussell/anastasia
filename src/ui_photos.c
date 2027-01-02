@@ -46,7 +46,7 @@ static lv_obj_t *glass(lv_obj_t *p, const char *t, int x, int y, int w, int h, l
 /* ---- camera -------------------------------------------------------------- */
 static lv_obj_t *s_live, *s_msg, *s_why, *s_retry, *s_shutter, *s_roll, *s_flash, *s_count, *s_timerb;
 static lv_image_dsc_t s_live_d, s_roll_d; static uint32_t s_seq, s_flash_at, s_fire_at;
-static bool s_open; static int s_delay, s_seen_saved;
+static bool s_open; static int s_delay, s_seen_saved, s_built;
 
 static void fire(void)
 {
@@ -67,8 +67,10 @@ static void retry_cb(lv_event_t *e) { (void)e; anastasia_host_camera_close(); an
 static int s_i;                                                           /* picture in the viewer */
 static void roll_cb(lv_event_t *e) { (void)e; photos_status_t st; photos_status(&st); if (st.count) { s_i = 0; show_view(); } else show_photos(); }
 
+void show_camera(void);
 static void camera_tick(void)
 {
+    if (ui_rotation() != s_built) { show_camera(); return; }              /* upside down: same shape, but the lens moved */
     uint32_t seq; int st = anastasia_host_camera_state(); photos_status_t ph; photos_status(&ph);
     anastasia_host_camera_turn(ui_rotation());
     const uint16_t *f = st == CAMERA_LIVE ? anastasia_host_camera_frame(&seq) : NULL;
@@ -98,7 +100,7 @@ void show_camera(void)
 {
     ui_begin(); ui_on_rotate(show_camera, NULL);
     s_full = ui_full(); s_page = PG_CAMERA;
-    const int w = FW, h = FH; const bool p = ui_portrait();
+    const int w = FW, h = FH, r = s_built = ui_rotation(); const bool p = ui_portrait();
     s_live = lv_image_create(s_full); lv_obj_remove_flag(s_live, LV_OBJ_FLAG_CLICKABLE); show(s_live, false); memset(&s_live_d, 0, sizeof(s_live_d));
     s_flash = ui_plain(s_full, 0, 0, w, h); lv_obj_set_style_bg_color(s_flash, lv_color_white(), 0); lv_obj_set_style_bg_opa(s_flash, LV_OPA_COVER, 0); show(s_flash, false);
     s_msg = ui_line(s_full, "", w / 2 - 270, h / 2 - 24, 540, 0xFFFFFF, F20); lv_obj_set_style_text_align(s_msg, LV_TEXT_ALIGN_CENTER, 0);
@@ -106,16 +108,18 @@ void show_camera(void)
     s_retry = glass(s_full, "Try again", w / 2 - 90, h / 2 + 40, 180, 60, retry_cb); show(s_retry, false);
     s_why = ui_line(s_full, "", 40, h / 2 + 120, w - 80 - (p ? 0 : 200), 0xC0C0C0, F14); lv_label_set_long_mode(s_why, LV_LABEL_LONG_WRAP); lv_obj_set_height(s_why, LV_SIZE_CONTENT); show(s_why, false);
     s_count = ui_line(s_full, "", 0, h / 4, w, 0xFFFFFF, &lv_font_montserrat_48); lv_obj_set_style_text_align(s_count, LV_TEXT_ALIGN_CENTER, 0); show(s_count, false);
+    /* The lens is in the middle of the battery's edge: right (rotation 3), left (1),
+     * top (0) or bottom (2). The shutter goes to the opposite edge, so that the
+     * hand pressing it stays out of the picture, with the album next to it. */
+    const int cx = p ? w / 2 : r == 3 ? 84 : w - 84, cy = !p ? h / 2 : r == 0 ? h - 96 : 130;
     glass(s_full, LV_SYMBOL_LEFT "  Home", 20, 56, 140, 56, home_cb);
-    s_timerb = glass(s_full, timer_name(), p ? w - 170 : 20, p ? 56 : h - 76, 150, 56, timer_cb);
-    /* Shutter under the thumb: bottom when upright, right side when wide. */
-    const int cx = p ? w / 2 : w - 84, cy = p ? h - 96 : h / 2;
+    s_timerb = glass(s_full, timer_name(), !p && r != 3 ? 20 : w - 170, p ? 56 : h - 76, 150, 56, timer_cb);
     s_shutter = lv_button_create(s_full); lv_obj_set_size(s_shutter, 100, 100); lv_obj_set_pos(s_shutter, cx - 50, cy - 50);
     lv_obj_set_style_radius(s_shutter, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_shadow_width(s_shutter, 0, 0);
     lv_obj_set_style_bg_color(s_shutter, lv_color_white(), 0); lv_obj_set_style_bg_color(s_shutter, lv_color_hex(0xB0B0B0), LV_STATE_PRESSED);
     lv_obj_set_style_outline_width(s_shutter, 5, 0); lv_obj_set_style_outline_pad(s_shutter, 6, 0); lv_obj_set_style_outline_color(s_shutter, lv_color_white(), 0);
     lv_obj_add_event_cb(s_shutter, shutter_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *rb = lv_button_create(s_full); lv_obj_set_size(rb, 84, 84); lv_obj_set_pos(rb, p ? 40 : w - 126, h - (p ? 138 : 124));
+    lv_obj_t *rb = lv_button_create(s_full); lv_obj_set_size(rb, 84, 84); lv_obj_set_pos(rb, p ? (r == 0 ? 40 : w - 126) : r == 3 ? 42 : w - 126, p && r != 0 ? 132 : h - (p ? 138 : 124));
     lv_obj_set_style_radius(rb, 16, 0); lv_obj_set_style_clip_corner(rb, true, 0); lv_obj_set_style_pad_all(rb, 0, 0); lv_obj_set_style_shadow_width(rb, 0, 0);
     lv_obj_set_style_bg_color(rb, lv_color_hex(GLASS), 0); lv_obj_add_event_cb(rb, roll_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_center(ui_text(rb, LV_SYMBOL_IMAGE, 0xFFFFFF, F28));

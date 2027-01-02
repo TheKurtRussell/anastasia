@@ -24,7 +24,7 @@
 #include "anastasia_ui.h"
 #include "photos.h"
 #include "crash.h"
-#include "ccm_fit.h"
+#include "photo_clean.h"
 #include "driver/isp_ccm.h"
 #include "driver/jpeg_encode.h"
 #include "driver/ppa.h"
@@ -45,8 +45,12 @@ static constexpr size_t   FRAME = (size_t)CW * CH * 2;
 
 /* ---- SCCB through M5GFX's I2C ------------------------------------------- */
 struct Io { esp_sccb_io_t ops; uint16_t addr; };      /* ops first: the library sees only that */
+/* The sensor's amplification, read off the registers the library sets: how noisy the picture is. */
+static std::atomic<int> s_ga{0}, s_gc{0}, s_gf{0x80};
+static float sensor_gain(void) { return (float)((s_ga & 15) + 1) * (float)((s_gc & 7) + 1) * (float)s_gf / 128.0f; }
 static esp_err_t io_write(esp_sccb_io_t *io, const uint8_t *d, size_t n, int) {
     if (((Io *)io)->addr != SENSOR) return ESP_ERR_NOT_FOUND;
+    if (n == 3 && d[0] == 0x3e) { if (d[1] == 0x09) s_ga = d[2]; else if (d[1] == 0x06) s_gc = d[2]; else if (d[1] == 0x07) s_gf = d[2] < 0x80 ? 0x80 : d[2]; }
     for (int k = 0; k < 4; k++) {                     /* the library gives up on the first failure, so try again here */
         if (k) vTaskDelay(1);
         if (lgfx::i2c::transactionWrite(M5.In_I2C.getPort(), SENSOR, d, n, I2C_HZ).has_value()) return ESP_OK;
@@ -85,7 +89,7 @@ extern "C" esp_err_t __real_esp_isp_ccm_configure(isp_proc_handle_t proc, const 
 extern "C" esp_err_t __wrap_esp_isp_ccm_configure(isp_proc_handle_t proc, const esp_isp_ccm_config_t *cfg) {
     if (!cfg) return __real_esp_isp_ccm_configure(proc, cfg);
     esp_isp_ccm_config_t c = *cfg;
-    ccm_fit(c.matrix, 3.99f);
+    ccm_fit(c.matrix, 3.99f, sensor_gain());
     return __real_esp_isp_ccm_configure(proc, &c);
 }
 
@@ -156,6 +160,7 @@ static void shoot(const void *frame, int r) {
     uint8_t *jb = nullptr, *tb = nullptr; const size_t jc = alloc_out(&jb, 1024 * 1024), tc = alloc_out(&tb, 32768);
     bool ok = false;
     if (full && small && jc && tc && ppa_pass(frame, CW, CH, full, FRAME, w, h, ccw, false, false)) {
+        photo_clean(full, w, h, sensor_gain());
         /* The encoder wants multiples of 16, so trim 40 off both long edges first. */
         photo_scale(full + 40 * (side ? 1 : w), side ? 640 : w, side ? h : 640, w, small, tw, th, tw);
         const size_t tn = encode(small, 160 * 80 * 2, tw, th, 75, tb, tc);

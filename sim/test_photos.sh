@@ -15,21 +15,23 @@ for n in ('broken.jpg',): os.utime(f'{C}/Photos/{n}',(1.6e9,1.6e9))
 PY
 cp $T/up.png $C/Photos/sub/deep.png; cp $T/up.png $C/DCIM/shot.png; touch -d 2020-01-01 $C/Photos/sub/deep.png $C/DCIM/shot.png; echo hi > $C/Photos/notes.txt; echo junk > $C/Photos/._junk.jpg
 convert $T/up.png -resize 1280x720! $T/src.jpg; convert $T/up.png -resize 160x96! -strip $T/small.jpg; cp -r $C $T/card2
-gcc -g -fsanitize=undefined -I../src test_ccm.c -lm -o /tmp/tc && /tmp/tc || bad=1
+gcc -g -O1 -fsanitize=address,undefined -w -I../src test_clean.c ../src/photo_clean.c -lm -o /tmp/tc && ASAN_OPTIONS=detect_leaks=0 /tmp/tc || bad=1
 gcc -g -fsanitize=address,undefined -w -DVIDEO_SLOT_TEST -Ivfsstub -I../src test_video_slot.c ../src/video_slot.c -o /tmp/tv && /tmp/tv || bad=1
 gcc -g -O1 -fsanitize=address,undefined -w -I../src test_photos.c ../src/photos.c ../src/files.c ../src/music.c ../src/organizer.c -lm -o /tmp/tp && ASAN_OPTIONS=detect_leaks=0 timeout 120 /tmp/tp $C $T || bad=1
 # the apps (test card: 7 pictures, one broken)
 export SIM_STORE=$(mktemp -d) SIM_CARD=$T/card2
 r() { timeout 120 ./anastasia_sim run "$1" || { bad=1; echo "  ^ in: ${1:0:70}"; }; }
 H="at 90,84"
-r "open Camera;see Starting;listen 1;camera 1;not Starting;fits;at 1196,360;listen 1;not saved;$H;listen 1;camera 0;see Calendar;open Photos;listen 2;see 8 photos;fits"
+r "open Camera;see Starting;listen 1;camera 1;not Starting;fits;at 84,360;listen 1;not saved;$H;listen 1;camera 0;see Calendar;open Photos;listen 2;see 8 photos;fits"
 # turning keeps the camera running; upside down too; leaving stops it
 r "open Camera;listen 1;tilt 0;opened 1;camera 1;fits;tilt 2;opened 1;tilt 3;opened 1;fits;at 360,10:360,140;see Control Center;camera 1;at 640,700;$H;listen 1;camera 0"
+# the shutter is opposite the lens in all four directions, and works there
+r "open Camera;listen 1;tilt 0;listen 1;fits;tilt 1;listen 1;fits;tilt 2;listen 1;fits;tap Timer off;at 360,130;see 3;at 360,130;tilt 0;listen 1;at 360,1184;see 3;at 360,1184;tilt 1;listen 1;at 1196,360;see 3;at 1196,360;tilt 3;listen 1;at 84,360;see 3;at 84,360;opened 1"
 # timer: counts down, second tap cancels
-r "open Camera;listen 1;tap Timer off;see Timer 3s;at 1196,360;see 3;listen 1;at 1196,360;listen 4;$H;open Photos;listen 2;see 8 photos;tap Home;open Camera;listen 1;tap Timer 3s;see Timer 10s;tap Timer 10s;see Timer off;tap Timer off;at 1196,360;listen 5;$H;open Photos;listen 2;see 9 photos"
+r "open Camera;listen 1;tap Timer off;see Timer 3s;at 84,360;see 3;listen 1;at 84,360;listen 4;$H;open Photos;listen 2;see 8 photos;tap Home;open Camera;listen 1;tap Timer 3s;see Timer 10s;tap Timer 10s;see Timer off;tap Timer off;at 84,360;listen 5;$H;open Photos;listen 2;see 9 photos"
 SIM_NOCAM=1 r "open Camera;listen 1;see didn't start;see finding the sensor;fits;shot f1;tap Try again;opened 2;listen 1;see Try again;$H;camera 0"
 SIM_CRASH=1 r "see Restarted after;fits;shot f2;tilt 0;see Restarted after;fits;tap OK;not Restarted;open Camera;listen 1;camera 1"
-SIM_CARD= r "open Photos;listen 1;see Insert;fits;tap Camera;listen 1;see Insert a microSD;at 1196,360;listen 1;see Not saved;$H;listen 1;camera 0"
+SIM_CARD= r "open Photos;listen 1;see Insert;fits;tap Camera;listen 1;see Insert a microSD;at 84,360;listen 1;see Not saved;$H;listen 1;camera 0"
 mkdir $T/empty; SIM_CARD=$T/empty r "open Photos;listen 1;see No photos yet;fits;tilt 0;see No photos yet;fits;at 620,100;listen 1;camera 1;at 360,1184;listen 2;at 80,1184;listen 1;see 1 of 1;tap Delete;tap Delete it;listen 1;see No photos yet"
 # viewer: swipe both ways, ends, tap hides controls, zoom and pan, turn keeps the place, slideshow, delete
 r "open Photos;listen 2;at 100,220;listen 1;see 1 of 9;fits;at 900,360:300,360;listen 1;see 2 of 9;at 300,360:900,360;listen 1;see 1 of 9;at 300,360:900,360;listen 1;see 1 of 9;at 900,360:300,360;listen 1;at 640,400;listen 1;not 2 of 9;at 640,400;listen 1;see 2 of 9;tilt 0;listen 1;see 2 of 9;fits;tilt 3;listen 1;see 2 of 9"
