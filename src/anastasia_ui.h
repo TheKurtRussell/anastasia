@@ -112,7 +112,8 @@ int  anastasia_host_rotation_load(void);        /* the orientation saved with Ro
 void anastasia_host_rotation_save(int r);
 
 /* --- Sound ----------------------------------------------------------------- */
-void anastasia_host_sound_play(const int16_t *pcm, size_t samples, bool loop);  /* 24 kHz mono; pcm must stay valid */
+/* 24 kHz mono; pcm must stay valid. An alarm also uses the speaker when headphones are plugged in. */
+void anastasia_host_sound_play(const int16_t *pcm, size_t samples, bool loop, bool alarm);
 void anastasia_host_sound_stop(void);
 bool anastasia_host_sound_get(void);               /* master on/off */
 void anastasia_host_sound_set(bool on);

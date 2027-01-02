@@ -363,7 +363,7 @@ static volatile bool g_amp_on = false;
 static uint32_t g_amp_idle = 0;
 enum { CH_ALERT = 0, CH_MUSIC = 1 };      /* speaker channels; they mix */
 static volatile bool g_headphones = false, g_music_wants = false;
-static bool     g_spk_en   = true;
+static bool     g_spk_en   = true, g_alarm = false;
 static SemaphoreHandle_t g_spk_lock = nullptr;
 
 static void apply_volume(void) {
@@ -378,13 +378,13 @@ extern "C" void anastasia_host_sound_stop(void) {
 }
 /* Headphones: silence the speaker, except for alarms. SPK_EN is bit 1 and the
  * jack's detect line bit 7 (high = plugged) of the first I/O expander. */
-static void route_audio(void) {
+static void route_audio(bool now) {
     static uint32_t last = 0;
-    if (millis() - last < 300) return;
+    if (!now && millis() - last < 300) return;
     last = millis();
     auto &io = M5.getIOExpander(0);
     g_headphones = io.digitalRead(7);
-    const bool spk = !g_headphones || M5.Speaker.isPlaying(CH_ALERT);
+    const bool spk = !g_headphones || (g_alarm && M5.Speaker.isPlaying(CH_ALERT));
     if (spk != g_spk_en) { io.digitalWrite(1, spk); g_spk_en = spk; }
 }
 /* Loop thread only: switching the codec on and off uses the shared I2C bus. */
@@ -392,22 +392,24 @@ static bool amp_start(void) {
     if (g_amp_on) return true;
     if (!M5.Speaker.begin()) return false;
     g_spk_en = true; g_amp_idle = millis(); apply_volume();
+    route_audio(true);                      /* headphones in: speaker off before the first note */
     g_amp_on = true;
     return true;
 }
-extern "C" void anastasia_host_sound_play(const int16_t *pcm, size_t n, bool loop) {
+extern "C" void anastasia_host_sound_play(const int16_t *pcm, size_t n, bool loop, bool alarm) {
     if (!g_sound_on || !g_volume || !pcm || !n) return;
     if (!amp_start()) return;
     g_amp_idle = millis();
     apply_volume();
-    if (!g_spk_en) { M5.getIOExpander(0).digitalWrite(1, true); g_spk_en = true; }
+    g_alarm = alarm;
+    if (alarm && !g_spk_en) { M5.getIOExpander(0).digitalWrite(1, true); g_spk_en = true; }
     M5.Speaker.playRaw(pcm, n, 24000, false, loop ? 0 : 1, CH_ALERT, true);
 }
 /* Power the amplifier down shortly after the last sound. */
 static void sound_idle(void) {
     if (g_music_wants) { g_music_wants = false; amp_start(); }
     if (!g_amp_on) return;
-    route_audio();
+    route_audio(false);
     if (M5.Speaker.isPlaying()) { g_amp_idle = millis(); return; }
     /* Never while the music thread is handing over a buffer. */
     if (millis() - g_amp_idle > 1500 && xSemaphoreTake(g_spk_lock, 0) == pdTRUE) {

@@ -621,13 +621,13 @@ void show_notes(void)
 
 /* ---- sound --------------------------------------------------------------- */
 static int16_t *s_pcm; static int s_pcm_which = -1; static size_t s_pcm_n;
-static void play(int which, bool loop)
+static void play(int which, bool loop, bool alarm)
 {
     anastasia_host_sound_stop();                             /* before touching the buffer it plays from */
     if (!s_pcm) s_pcm = anastasia_host_alloc(CHIME_MAX * sizeof(int16_t));
     if (!s_pcm) return;
     if (s_pcm_which != which) { s_pcm_n = chime_render(which, s_pcm); s_pcm_which = which; }
-    anastasia_host_sound_play(s_pcm, s_pcm_n, loop);
+    anastasia_host_sound_play(s_pcm, s_pcm_n, loop, alarm);
 }
 
 /* ---- alarm popup --------------------------------------------------------- */
@@ -685,7 +685,7 @@ static void al_open(org_item_t *it, int32_t at, int32_t occ, int32_t now)
     s_al_id = it->id; s_al_since = lv_tick_get(); s_al_loop = !s_al_missed;
     al_build(it);
     ui_music_tick();                                          /* music steps aside first */
-    play(anastasia_host_alarm_tone_get(), s_al_loop);
+    play(anastasia_host_alarm_tone_get(), s_al_loop, true);
 }
 void ui_org_rotated(void)
 {
@@ -713,5 +713,5 @@ void ui_org_tick(const anastasia_datetime_t *n)
     org_item_t *it = org_due(now, &at, &occ);
     if (it) al_open(it, at, occ, now);
 }
-void ui_sound_preview(int which) { if (!s_al) play(which, false); }
+void ui_sound_preview(int which) { if (!s_al) play(which, false, false); }
 bool ui_alarm_ringing(void) { return s_al && s_al_loop; }

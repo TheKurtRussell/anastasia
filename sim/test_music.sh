@@ -23,6 +23,8 @@ SIM_CARD=$T/long r "open Music;tap Long Song 1;wait 3;tilt 0;music 1;see 10:00;f
 r "open Music;tap Cafe;listen 1;at 700,453:1150,453;listen 1;see 0:2;listen 8;see 0:30;music 1"
 # an alarm takes over, then the music comes back; Sound off pauses it
 SIM_CARD=$T/long r "open Music;tap Long Song 1;tap Home;open Reminders;tap   New;type Ping;at 1215,690;tap Save;clock 2027-1-1 21:00;see Ping;sound 2;music 0;tap Mark done;sound 0;music 1;at 640,10:640,120;tap $UP;music 0;at 640,700;tap Home;open Music;see Sound is off"
+# volume slider: no blip over a playing song, and it matches Control Center
+SIM_CARD=$T/long r "open Music;tap Long Song 1;at 1050,670:900,670;sound 0;music 1;shot m_vol;at 640,10:640,120;shot m_volcc;at 640,700;fits;tilt 0;fits;shot m_volp"
 # a broken file says so and doesn't hang
 r "open Music;tap evil;see Couldn't play;fits"
 # long library: scrolling reuses the rows

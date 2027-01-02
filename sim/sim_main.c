@@ -43,7 +43,7 @@ bool anastasia_host_now(anastasia_datetime_t *o)
     return true;
 }
 static bool sim_snd = true; static int sim_vol = 70, sim_tone, sim_playing;   /* 0 silent 1 once 2 looping */
-void anastasia_host_sound_play(const int16_t *p, size_t n, bool loop) { (void)p; (void)n; sim_playing = sim_snd && sim_vol ? 1 + loop : 0; }
+void anastasia_host_sound_play(const int16_t *p, size_t n, bool loop, bool alarm) { (void)alarm; (void)p; (void)n; sim_playing = sim_snd && sim_vol ? 1 + loop : 0; }
 void anastasia_host_sound_stop(void) { sim_playing = 0; }
 bool anastasia_host_sound_get(void) { return sim_snd; }
 void anastasia_host_sound_set(bool on) { sim_snd = on; if (!on) sim_playing = 0; }

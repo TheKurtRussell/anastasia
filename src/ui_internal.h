@@ -22,6 +22,7 @@ void      ui_on_rotate(void (*rebuild)(void), void (*save)(void));
 lv_obj_t *ui_back_home(lv_obj_t *parent);
 lv_obj_t *ui_card(lv_obj_t *parent);
 lv_obj_t *ui_text(lv_obj_t *parent, const char *s, uint32_t color, const lv_font_t *font);
+lv_obj_t *ui_volume_slider(lv_obj_t *parent);
 void      ui_dark_keyboard(lv_obj_t *kb);
 void      ui_now(anastasia_datetime_t *dt);
 void      ui_close_control_center(void);

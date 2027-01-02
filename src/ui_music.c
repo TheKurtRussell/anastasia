@@ -14,7 +14,7 @@
 #define ROWS  24                                 /* pool; only visible rows exist as widgets */
 
 static lv_obj_t *s_list, *s_msg, *s_info, *s_rowobj[ROWS]; static int s_rowidx[ROWS], s_nrows;
-static lv_obj_t *s_artimg, *s_noart, *s_title, *s_artist, *s_bar, *s_tpos, *s_tdur, *s_note, *s_play, *s_shuf, *s_rep;
+static lv_obj_t *s_artimg, *s_noart, *s_title, *s_artist, *s_bar, *s_tpos, *s_tdur, *s_note, *s_play, *s_shuf, *s_rep, *s_vol, *s_volicon;
 static lv_obj_t *s_ccrow, *s_cctitle, *s_ccplay;
 static lv_image_dsc_t s_img; static int s_artver, s_shown_cur, s_shown_lib, s_scroll;
 static bool s_drag;
@@ -143,8 +143,16 @@ static void build(void)
     round_btn(c, LV_SYMBOL_NEXT, mx + 112, cy, 76, false, next_cb);
     s_rep  = round_btn(c, LV_SYMBOL_LOOP, mx + 212, cy, 64, false, rep_cb);
 
+    /* Same slider as Control Center's. */
+    const int vy = pt ? 612 : 606;
+    s_volicon = ui_text(c, LV_SYMBOL_VOLUME_MAX, TH->muted, F20);
+    lv_obj_set_pos(s_volicon, px + 30, vy - 7);
+    s_vol = ui_volume_slider(c);
+    lv_obj_set_pos(s_vol, px + 84, vy); lv_obj_set_size(s_vol, pw - 84 - 44, 10);
+    lv_obj_set_style_bg_color(s_vol, lv_color_hex(TH->surface), LV_PART_MAIN); lv_obj_set_style_bg_opa(s_vol, LV_OPA_COVER, LV_PART_MAIN);
+
     /* ---- library ---- */
-    const int lw = pt ? W : W - 560 - 32, ly = pt ? 604 : 84, lh = H - ly;
+    const int lw = pt ? W : W - 560 - 32, ly = pt ? 660 : 84, lh = H - ly;
     s_info = line(c, 184, 26, pt ? 400 : lw - 184 - 76, TH->muted, F20, LV_TEXT_ALIGN_LEFT);
     lv_obj_t *rf = lv_button_create(c);
     lv_obj_set_pos(rf, pt ? W - 64 : lw - 64, 6); lv_obj_set_size(rf, 64, 60);
@@ -196,6 +204,10 @@ void ui_music_tick(void)
     const char *icon = m.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY;
     if (s_ccrow) { set(s_cctitle, t ? t->title : ""); set(lv_obj_get_child(s_ccplay, 0), icon); }
     if (!s_list) return;
+
+    int vol = anastasia_host_volume_get();                            /* may change in Control Center */
+    if (!lv_slider_is_dragged(s_vol) && lv_slider_get_value(s_vol) != vol) lv_slider_set_value(s_vol, vol, LV_ANIM_OFF);
+    set(s_volicon, vol && anastasia_host_sound_get() ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
 
     char b[80];
     if (m.library != s_shown_lib || m.library == MUSIC_SCANNING) {

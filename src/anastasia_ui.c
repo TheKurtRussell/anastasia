@@ -14,6 +14,7 @@
 #include "anastasia_ui.h"
 #include "ui_internal.h"
 #include "chime.h"
+#include "music.h"
 
 /* ----------------------------------------------------------------------------
  * Themes (design tokens). Cobalt Blue is the default; Teal and Magenta ship too.
@@ -1121,14 +1122,18 @@ static void volume_cb(lv_event_t *e)                      /* live while dragging
     bool done = lv_event_get_code(e) == LV_EVENT_RELEASED;
     if (!done && lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
     anastasia_host_volume_set((int)lv_slider_get_value(lv_event_get_target(e)), done);
-    if (done) { show_sound_status(); ui_sound_preview(CHIME_COUNT); }
+    if (done) {
+        show_sound_status();
+        music_status_t m; music_status(&m);
+        if (!m.playing) ui_sound_preview(CHIME_COUNT);      /* a playing song is its own sample */
+    }
 }
 static void tone_cb(lv_event_t *e)
 {
     int t = (int)lv_dropdown_get_selected(lv_event_get_target(e));
     anastasia_host_alarm_tone_set(t); ui_sound_preview(t);
 }
-static lv_obj_t *volume_slider(lv_obj_t *parent)
+lv_obj_t *ui_volume_slider(lv_obj_t *parent)
 {
     lv_obj_t *v = lv_slider_create(parent);
     lv_slider_set_range(v, 0, 100);
@@ -1186,7 +1191,7 @@ static void show_settings(void)
     lv_obj_add_event_cb(ssw, sound_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *rv = settings_row(list, "Volume");
-    lv_obj_t *vol = volume_slider(rv);
+    lv_obj_t *vol = ui_volume_slider(rv);
     lv_obj_set_width(vol, 340);
     lv_obj_set_style_margin_right(vol, 12, LV_PART_MAIN);
 
@@ -1732,7 +1737,7 @@ static void open_control_center(void)
     lv_obj_add_event_cb(sld, cc_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     text(panel, "Volume", theme()->muted, NULL);
-    lv_obj_t *vol = volume_slider(panel);
+    lv_obj_t *vol = ui_volume_slider(panel);
     lv_obj_set_width(vol, LV_PCT(100));
     lv_obj_set_style_bg_color(vol, lv_color_hex(theme()->surface), LV_PART_MAIN);
 
