@@ -1,7 +1,7 @@
 #!/bin/bash
 # Files: core tests, then the app driven by taps on a scratch "card".
 cd "$(dirname "$0")"; bad=0; T=$(mktemp -d); C=$T/card; mkdir -p $C/Music/Sub $C/Photos $T/fs
-gcc -g -O1 -fsanitize=address,undefined -w -I../src test_files.c ../src/files.c ../src/music.c ../src/organizer.c -lm -o /tmp/tf && ASAN_OPTIONS=detect_leaks=0 /tmp/tf $T/fs || bad=1
+gcc -g -O1 -fsanitize=address,undefined -w -I../src test_files.c ../src/files.c ../src/music.c ../src/organizer.c ../src/photos.c -lm -o /tmp/tf && ASAN_OPTIONS=detect_leaks=0 /tmp/tf $T/fs || bad=1
 ffmpeg -v error -y -f lavfi -i "sine=f=300:d=60" -b:a 64k -metadata title="Test Tune" $C/Music/tune.mp3; ffmpeg -v error -y -f lavfi -i "testsrc2=s=1600x900:d=1" -frames:v 1 $C/Photos/beach.jpg
 printf 'Milk\nEggs\n' > $C/list.txt; head -c 5000 /dev/urandom > $C/data.bin; for n in $(seq 1 120); do echo $n > "$C/Music/Sub/note $n.txt"; done
 export SIM_CARD=$C

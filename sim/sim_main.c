@@ -14,6 +14,7 @@
 #include "organizer.h"
 #include "music.h"
 #include "files.h"
+#include "photos.h"
 
 static int W = 1280, H = 720;          /* swapped by rotation */
 static uint16_t fb[1280 * 720];
@@ -123,7 +124,7 @@ static void sim_indev_read(lv_indev_t *drv, lv_indev_data_t *data)
 }
 
 /* Music: $SIM_CARD is the microSD card. The worker runs here, as fast as the sound would be used up. */
-const char *anastasia_host_card_mount(void) { return getenv("SIM_CARD"); }
+const char *anastasia_host_card_mount(void) { const char *c = getenv("SIM_CARD"); return c && *c ? c : NULL; }
 static double sim_heard, sim_queued; static int sim_frames;
 void anastasia_host_audio_flush(void) { sim_queued = sim_heard; }
 void anastasia_host_worker_yield(void) {}
@@ -136,6 +137,33 @@ bool anastasia_host_image_fit(const uint8_t *d, size_t n, int w, int h, uint16_t
     pclose(p); return k == w * h;
 }
 bool anastasia_host_card_space(uint64_t *t, uint64_t *f) { *t = 31900000000ull; *f = 28400000000ull; return true; }
+/* Camera: a made-up picture, mirrored in the preview like the real one. SIM_NOCAM = broken. */
+static int cam_on, cam_opens; static uint32_t cam_t0;
+static uint16_t cam_px(int x, int y, int w, int h)
+{
+    int m = w < h ? w : h, dx = x - w / 2, dy = y - h / 2, lx = x - w / 4, ly = y - h / 4;
+    if (lx * lx + ly * ly < m * m / 100) return 0xF800;                       /* red dot, top left of the photo */
+    if (dx * dx + dy * dy < m * m / 9) return 0xFEA0;
+    return (uint16_t)((8 + 12 * y / h) << 11 | (24 + 20 * x / w) << 5 | (14 + 10 * y / h));
+}
+void anastasia_host_camera_open(void) { cam_on = 1; cam_opens++; cam_t0 = g_ms; }
+void anastasia_host_camera_close(void) { cam_on = 0; }
+int  anastasia_host_camera_state(void) { return !cam_on ? CAMERA_OFF : g_ms - cam_t0 < 500 ? CAMERA_STARTING : getenv("SIM_NOCAM") ? CAMERA_FAILED : CAMERA_LIVE; }
+void anastasia_host_camera_turn(int r) { (void)r; }
+const uint16_t *anastasia_host_camera_frame(uint32_t *seq)
+{
+    static uint16_t b[1280 * 720]; static int bw; *seq = g_ms / 33;
+    if (bw != W) { bw = W; for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) b[y * W + x] = cam_px(W - 1 - x, y, W, H); }
+    return b;
+}
+void anastasia_host_camera_shoot(void)
+{
+    FILE *f = fopen("/tmp/simcam.ppm", "wb"); fprintf(f, "P6\n%d %d\n255\n", W, H);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { uint16_t c = cam_px(x, y, W, H); fputc((c >> 11) << 3, f); fputc((c >> 5 & 63) << 2, f); fputc((c & 31) << 3, f); }
+    fclose(f); system("convert /tmp/simcam.ppm /tmp/simcam.jpg; convert /tmp/simcam.ppm -resize 160x160 -strip /tmp/simcamt.jpg");
+    static uint8_t t[60000]; uint8_t *j = malloc(1 << 21); f = fopen("/tmp/simcam.jpg", "rb"); size_t n = fread(j, 1, 1 << 21, f), tn; fclose(f);
+    f = fopen("/tmp/simcamt.jpg", "rb"); tn = fread(t, 1, sizeof(t), f); fclose(f); photos_save(j, n, t, tn);
+}
 static void music_pump(void)
 {
     static int16_t pcm[MUSIC_PCM]; int rate = 44100;
@@ -144,7 +172,7 @@ static void music_pump(void)
 }
 static void pump(int frames)
 {
-    for (int i = 0; i < frames; i++) { g_ms += 16; music_pump(); files_step(); lv_timer_handler(); }
+    for (int i = 0; i < frames; i++) { g_ms += 16; music_pump(); files_step(); photos_step(); lv_timer_handler(); }
 }
 
 static void tap(lv_display_t *d, int x, int y)
@@ -265,6 +293,7 @@ static int run_script(lv_display_t *d, char *script)
             for (int i = 0; i <= 10; i++) { g_pt.x = x + (x2 - x) * i / 10; g_pt.y = y + (y2 - y) * i / 10; pump(3); }
             pump(10); g_click = false; pump(40);
         } else if (sscanf(c, "at %d,%d", &x, &y) == 2) { tap(d, x, y); pump(25); }
+        else if (sscanf(c, "dbl %d,%d", &x, &y) == 2) { tap(d, x, y); tap(d, x, y); pump(25); }
         else if (!strncmp(c, "hold ", 5)) {
             lv_obj_t *l = on_screen(arg); lv_area_t a;
             if ((ok = l != NULL)) { lv_obj_get_coords(l, &a); g_pt.x = (a.x1 + a.x2) / 2; g_pt.y = (a.y1 + a.y2) / 2; g_click = true; pump(50); g_click = false; pump(25); }
@@ -285,6 +314,8 @@ static int run_script(lv_display_t *d, char *script)
         else if (!strncmp(c, "not ", 4)) ok = on_screen(arg) == NULL;
         else if (!strncmp(c, "listen ", 7)) pump(atoi(arg) * 1000 / 16);       /* real time, unlike wait */
         else if (!strncmp(c, "music ", 6)) { sim_frames = 0; pump(60); ok = (sim_frames > 0) == (atoi(arg) > 0); }
+        else if (!strncmp(c, "camera ", 7)) { ok = cam_on == atoi(arg); }
+        else if (!strncmp(c, "opened ", 7)) { ok = cam_opens == atoi(arg); }
         else if (!strncmp(c, "sound ", 6)) ok = sim_playing == atoi(arg);
         else if (!strncmp(c, "shot ", 5)) { lv_refr_now(d); shot(arg); }
         else ok = false;

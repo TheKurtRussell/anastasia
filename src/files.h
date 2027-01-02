@@ -57,6 +57,9 @@ const uint16_t *files_image(void);          /* while VIEW_IMAGE, w x h RGB565 */
 void files_view_close(void);
 bool files_save_text(const char *name, const char *text);
 
+/* One folder into e (FILES_MAX entries), folders first. Count, or -1 if it can't be opened. Any worker. */
+int  files_list(const char *dir, files_entry_t *e, bool *more);
+
 /* Worker thread */
 bool files_step(void);                      /* false = nothing to do */
 

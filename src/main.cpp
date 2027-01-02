@@ -30,6 +30,7 @@
 #include "anastasia_ui.h"
 #include "music.h"
 #include "files.h"
+#include "photos.h"
 
 /* ---------------------------------------------------------------------------
  * Orientation — landscape, battery in the RIGHT hand. M5GFX rotation 3 = 270.
@@ -451,6 +452,10 @@ extern "C" bool anastasia_host_card_space(uint64_t *total, uint64_t *freeb) {
     *freeb = *total > used ? *total - used : 0;
     return *total > 0;
 }
+static void photos_task(void *arg) {
+    (void)arg;
+    for (;;) if (!photos_step()) vTaskDelay(pdMS_TO_TICKS(20));
+}
 static void files_task(void *arg) {
     (void)arg;
     for (;;) if (!files_step()) vTaskDelay(pdMS_TO_TICKS(20));
@@ -836,6 +841,7 @@ void setup(void) {
         M5.Speaker.config(sc);
     }
     g_spk_lock = xSemaphoreCreateMutex();
+    xTaskCreatePinnedToCore(photos_task, "photos", 24 * 1024, NULL, 1, NULL, 0);
     xTaskCreatePinnedToCore(files_task, "files", 24 * 1024, NULL, 1, NULL, 0);   /* below music, so copies never make it skip */
     xTaskCreatePinnedToCore(music_task, "music", 40 * 1024, NULL, 3, NULL, 0);
 

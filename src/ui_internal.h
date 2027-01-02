@@ -19,6 +19,11 @@ bool      ui_portrait(void);
  * runs first, while the old widgets still exist, to keep unsaved state. Set it
  * after ui_begin(), which clears it. */
 void      ui_on_rotate(void (*rebuild)(void), void (*save)(void));
+/* A black page over the whole screen, status bar included; swiping down from the
+ * top still works. Gone at the next ui_begin(). Size ui_w() + 40 by ui_h() + 84. */
+lv_obj_t *ui_full(void);
+int       ui_rotation(void);                    /* as in anastasia_host_display_rotate */
+void      ui_go_home(void);
 lv_obj_t *ui_back_home(lv_obj_t *parent);
 lv_obj_t *ui_card(lv_obj_t *parent);
 lv_obj_t *ui_text(lv_obj_t *parent, const char *s, uint32_t color, const lv_font_t *font);
@@ -49,6 +54,12 @@ void ui_music_cc_closed(void);
 void show_files(void);
 void ui_files_leave(void);
 void ui_files_tick(void);
+
+/* ui_photos.c: Camera and Photos */
+void show_camera(void);
+void show_photos(void);
+void ui_photos_leave(void);
+void ui_photos_tick(void);
 
 /* Shared widgets (ui_organizer.c) */
 lv_obj_t *ui_plain(lv_obj_t *p, int x, int y, int w, int h);      /* invisible box; taps pass through */

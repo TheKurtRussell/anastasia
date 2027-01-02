@@ -164,10 +164,12 @@ static void show_sound_status(void)
 /* ----------------------------------------------------------------------------
  * Navigation
  * -------------------------------------------------------------------------- */
+static lv_obj_t *s_full, *s_trigger;           /* see ui_full; the swipe-down strip */
 static void clear_content(void)
 {
     ui_music_leave();
     ui_files_leave();
+    ui_photos_leave();
     ui_org_leave();                 /* saves an open note before its text box goes away */
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
@@ -178,6 +180,7 @@ static void clear_content(void)
     s_pages = s_dots = NULL;
     s_expr_label = s_result_label = s_degbtn_label = NULL;
     if (s_content) lv_obj_clean(s_content);
+    if (s_full) { lv_obj_delete(s_full); s_full = NULL; }
     ui_on_rotate(show_home, NULL);
 }
 
@@ -189,6 +192,19 @@ static void nav_dashboard_cb(lv_event_t *e) { (void)e; show_dashboard(); }
 /* Shared with the other UI files (ui_internal.h). */
 const theme_t *ui_theme(void) { return theme(); }
 lv_obj_t *ui_begin(void) { clear_content(); return s_content; }
+void ui_go_home(void) { show_home(); }
+int ui_rotation(void) { return s_rotation; }
+lv_obj_t *ui_full(void)
+{
+    s_full = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_full);
+    lv_obj_set_size(s_full, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_full, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_full, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(s_full, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_move_to_index(s_full, lv_obj_get_index(s_trigger));
+    return s_full;
+}
 lv_obj_t *ui_back_home(lv_obj_t *p) { return back_button(p); }
 lv_obj_t *ui_card(lv_obj_t *p) { return card(p); }
 lv_obj_t *ui_text(lv_obj_t *p, const char *s, uint32_t c, const lv_font_t *f) { return text(p, s, c, f); }
@@ -219,12 +235,15 @@ typedef struct {
     void (*open)(void);
 } app_entry_t;
 
+#define ICON_CAMERA "camera"                          /* drawn: the font has none */
 static const app_entry_t APPS[] = {
     { "Clock",      LV_SYMBOL_BELL,     0x0A84FF, show_clock      },
     { "Calendar",   NULL,               0xFF453A, show_calendar   },   /* icon = today's date */
     { "Notes",      LV_SYMBOL_EDIT,     0xE0A800, show_notes      },
     { "Reminders",  LV_SYMBOL_LIST,     0x30A14E, show_reminders  },
     { "Music",      LV_SYMBOL_AUDIO,    0xFF2D55, show_music      },
+    { "Camera",     ICON_CAMERA,        0x636366, show_camera     },
+    { "Photos",     LV_SYMBOL_IMAGE,    0x32ADE6, show_photos     },
     { "Files",      LV_SYMBOL_DIRECTORY, 0x5E5CE6, show_files      },
     { "Calculator", LV_SYMBOL_PLUS,     0xFF9F0A, show_calculator },
     { "Settings",   LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings   },
@@ -261,7 +280,15 @@ static void app_icon(lv_obj_t *page, const app_entry_t *app)
     lv_obj_set_flex_flow(icon, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(icon, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_clear_flag(icon, LV_OBJ_FLAG_SCROLLABLE);
-    if (app->icon) text(icon, app->icon, 0xFFFFFF, &lv_font_montserrat_28);
+    if (app->icon && !strcmp(app->icon, ICON_CAMERA)) {
+        static const struct { int x, y, w, h, r; uint32_t c; } P[] = {
+            { 41, 27, 24, 14, 5, 0xFFFFFF }, { 23, 35, 60, 42, 10, 0xFFFFFF }, { 41, 44, 24, 24, 12, 0x48484A }, { 47, 50, 12, 12, 6, 0xFFFFFF } };
+        for (int i = 0; i < 4; i++) {
+            lv_obj_t *o = ui_plain(icon, P[i].x, P[i].y, P[i].w, P[i].h);
+            lv_obj_add_flag(o, LV_OBJ_FLAG_IGNORE_LAYOUT); lv_obj_align(o, LV_ALIGN_CENTER, P[i].x + P[i].w / 2 - 53, P[i].y + P[i].h / 2 - 53);
+            lv_obj_set_style_radius(o, P[i].r, 0); lv_obj_set_style_bg_color(o, lv_color_hex(P[i].c), 0); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+        }
+    } else if (app->icon) text(icon, app->icon, 0xFFFFFF, &lv_font_montserrat_28);
     else {
         anastasia_datetime_t dt; get_now(&dt);
         char day[4]; snprintf(day, sizeof(day), "%d", dt.day % 100);
@@ -1811,7 +1838,7 @@ static void rotate_to(int r)
     if (cc) open_control_center();
 }
 
-static void music_timer_cb(lv_timer_t *t) { (void)t; ui_music_tick(); ui_files_tick(); }
+static void music_timer_cb(lv_timer_t *t) { (void)t; ui_music_tick(); ui_files_tick(); ui_photos_tick(); }
 
 static void tilt_timer_cb(lv_timer_t *t)
 {
@@ -1859,7 +1886,7 @@ void anastasia_build_ui(void)
 
     /* Transparent catcher over the status bar: swipe down here = Control Center.
      * Lives on s_root (survives screen changes) and sits above content. */
-    lv_obj_t *trigger = lv_obj_create(s_root);
+    lv_obj_t *trigger = s_trigger = lv_obj_create(s_root);
     lv_obj_remove_style_all(trigger);
     lv_obj_set_size(trigger, LV_PCT(100), 44);
     lv_obj_align(trigger, LV_ALIGN_TOP_MID, 0, 0);

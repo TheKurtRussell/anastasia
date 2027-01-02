@@ -12,6 +12,7 @@
 #include "files.h"
 #include "music.h"              /* shared host hooks; releasing a song before its file goes */
 #include "organizer.h"          /* org_day */
+#include "photos.h"
 #ifdef ESP_PLATFORM
 #include "ff.h"
 #endif
@@ -145,14 +146,15 @@ static int cmp_ent(const void *a, const void *b)
     return *p ? 1 : *q ? -1 : strcmp(x->name, y->name);
 }
 /* Reads a folder into e; returns the count, or -1 if it can't be opened. */
-static int list(const char *dir, files_entry_t *e, bool *more)
+int files_list(const char *dir, files_entry_t *e, bool *more)
 {
     int n = 0; *more = false;
 #ifdef ESP_PLATFORM
     /* FatFs directly: names, sizes and dates in one pass. stat() per file would
      * search the folder from the start every time. */
     FF_DIR *d = malloc(sizeof(FF_DIR)); FILINFO *fi = malloc(sizeof(FILINFO));
-    char p[FILES_PATH + 4]; snprintf(p, sizeof(p), "0:%s", dir[strlen(s_root)] ? dir + strlen(s_root) : "/");
+    char p[FILES_PATH + 4]; const char *rel = strchr(dir + 1, '/');                /* "/sd/Music" -> "0:/Music" */
+    snprintf(p, sizeof(p), "0:%s", rel ? rel : "/");
     if (!d || !fi || f_opendir(d, p) != FR_OK) { free(d); free(fi); return -1; }
     while (f_readdir(d, fi) == FR_OK && fi->fname[0]) {
         if (hidden(fi->fname) || strlen(fi->fname) > 255) continue;
@@ -197,8 +199,8 @@ static void do_nav(void)
         if (strlen(to) + strlen(want) + 2 > sizeof(to)) { say(false, "That folder is nested too deep to open.", ""); s_result++; return; }
         strcat(strcat(to, "/"), want);
     }
-    int b = !s_front; bool more; int n = list(to, s_ent[b], &more);
-    if (n < 0 && strcmp(to, s_root)) { strcpy(to, s_root); n = list(to, s_ent[b], &more); }   /* the folder is gone: back to the top */
+    int b = !s_front; bool more; int n = files_list(to, s_ent[b], &more);
+    if (n < 0 && strcmp(to, s_root)) { strcpy(to, s_root); n = files_list(to, s_ent[b], &more); }   /* the folder is gone: back to the top */
     if (n < 0) { s_cnt[0] = s_cnt[1] = 0; s_state = FILES_NO_CARD; s_ver++; return; }
     strcpy(s_dir, to); s_cnt[b] = n; s_trunc = more; s_front = b; s_state = FILES_READY; s_ver++;
     s_space_due = true;
@@ -450,7 +452,7 @@ static void job_image(void)
             n += (size_t)r; s_pct = (int)(n * 100 / (size_t)st.st_size); if (!carry_on()) break;
         }
         if (f >= 0) close(f);
-        ok = n == (size_t)st.st_size && anastasia_host_image_fit(d, n, s_job.w, s_job.h, s_img);
+        ok = n == (size_t)st.st_size && photo_fit(d, n, s_job.w, s_job.h, s_img);
     }
     free(d);
     s_view = ok ? VIEW_IMAGE : VIEW_FAILED;
