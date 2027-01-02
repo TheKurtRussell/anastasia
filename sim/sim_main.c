@@ -273,6 +273,7 @@ static int run_script(lv_display_t *d, char *script)
         else if (!strncmp(c, "fits", 4)) ok = fits_screen(lv_screen_active()) && fits_screen(lv_layer_top());
         else if (!strncmp(c, "see ", 4)) ok = on_screen(arg) != NULL;
         else if (!strncmp(c, "not ", 4)) ok = on_screen(arg) == NULL;
+        else if (!strncmp(c, "listen ", 7)) pump(atoi(arg) * 1000 / 16);       /* real time, unlike wait */
         else if (!strncmp(c, "music ", 6)) { sim_frames = 0; pump(60); ok = (sim_frames > 0) == (atoi(arg) > 0); }
         else if (!strncmp(c, "sound ", 6)) ok = sim_playing == atoi(arg);
         else if (!strncmp(c, "shot ", 5)) { lv_refr_now(d); shot(arg); }

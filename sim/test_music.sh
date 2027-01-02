@@ -15,12 +15,12 @@ i() { printf "$1"; }; PLAY=$(i '\xef\x81\x8b'); PAUSE=$(i '\xef\x81\x8c'); NEXT=
 r "open Music;see Can't read"
 SIM_CARD=$T/empty r "open Music;see No MP3 files;fits"
 export SIM_CARD=$T
-r "open Music;see 7 songs;see Nothing playing;fits;shot m_idle;tap Cafe;see First Album;music 1;see 0:25;see $PAUSE;fits;shot m_play;tap $PAUSE;music 0;tap $PLAY;music 1;tap $NEXT;see 0:30;wait 4;tap $PREV;see 0:30;tap $PREV;see 0:25"
+r "open Music;see 7 songs;see Nothing playing;fits;shot m_idle;tap Cafe;see First Album;music 1;see 0:25;see $PAUSE;fits;shot m_play;tap $PAUSE;music 0;tap $PLAY;music 1;tap $NEXT;see 0:30;listen 4;tap $PREV;see 0:30;tap $PREV;see 0:25"
 mkdir -p $T/long/Music; for n in 1 2; do ffmpeg -v error -y -f lavfi -i "sine=f=300:d=600" -b:a 64k -metadata title="Long Song $n" -metadata artist=Me $T/long/Music/$n.mp3; done
 # turning keeps playing; leaving keeps playing; Control Center drives it
 SIM_CARD=$T/long r "open Music;tap Long Song 1;wait 3;tilt 0;music 1;see 10:00;fits;shot m_port;tap Home;music 1;at 360,10:360,140;see Control Center;see Long Song 1;fits;shot m_cc;tap $PAUSE;music 0;tap $PLAY;music 1;tap $NEXT;see Long Song 2"
 # seek by dragging the bar; the list rolls on to the next song by itself
-r "open Music;tap Cafe;wait 1;at 700,453:1150,453;wait 1;see 0:2;wait 9;see 0:30;music 1"
+r "open Music;tap Cafe;listen 1;at 700,453:1150,453;listen 1;see 0:2;listen 8;see 0:30;music 1"
 # an alarm takes over, then the music comes back; Sound off pauses it
 SIM_CARD=$T/long r "open Music;tap Long Song 1;tap Home;open Reminders;tap   New;type Ping;at 1215,690;tap Save;clock 2027-1-1 21:00;see Ping;sound 2;music 0;tap Mark done;sound 0;music 1;at 640,10:640,120;tap $UP;music 0;at 640,700;tap Home;open Music;see Sound is off"
 # a broken file says so and doesn't hang
