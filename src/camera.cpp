@@ -24,6 +24,8 @@
 #include "anastasia_ui.h"
 #include "photos.h"
 #include "crash.h"
+#include "ccm_fit.h"
+#include "driver/isp_ccm.h"
 #include "driver/jpeg_encode.h"
 #include "driver/ppa.h"
 #include "esp_cache.h"
@@ -75,6 +77,16 @@ extern "C" esp_err_t __wrap_sccb_new_i2c_io(i2c_master_bus_handle_t, const sccb_
     io->ops.transmit_v16 = io_wv16; io->ops.receive_v16 = io_rv16; io->ops.del = io_del;
     *out = &io->ops;
     return ESP_OK;
+}
+
+/* The library asks for out-of-range values to be capped, but this driver version
+ * turns them down, on every frame. So cap them before they get there. */
+extern "C" esp_err_t __real_esp_isp_ccm_configure(isp_proc_handle_t proc, const esp_isp_ccm_config_t *cfg);
+extern "C" esp_err_t __wrap_esp_isp_ccm_configure(isp_proc_handle_t proc, const esp_isp_ccm_config_t *cfg) {
+    if (!cfg) return __real_esp_isp_ccm_configure(proc, cfg);
+    esp_isp_ccm_config_t c = *cfg;
+    ccm_fit(c.matrix, 3.99f);
+    return __real_esp_isp_ccm_configure(proc, &c);
 }
 
 /* ---- state --------------------------------------------------------------- */

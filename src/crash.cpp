@@ -44,7 +44,12 @@ static int on_log(const char *f, va_list a) {
     char *d = s_now.log[s_now.n_log++ % 3];
     vsnprintf(d, sizeof(s_now.log[0]), f, b); va_end(b);
     for (char *c = d; *c; c++) if (*c == '\n' || *c == '\r' || *c == 27) *c = ' ';
-    return s_print ? s_print(f, a) : 0;
+    /* The serial port is slow and the writer waits for it: a library repeating
+     * itself on every camera frame once kept a core busy until the watchdog
+     * stepped in. Everything is noted above; print at most 8 lines a second. */
+    static volatile uint32_t t0 = 0, n = 0; const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000);
+    if (now != t0) { t0 = now; n = 0; }
+    return s_print && ++n <= 8 ? s_print(f, a) : 0;
 }
 void crash_begin(void) {
     s_why = esp_reset_reason();
