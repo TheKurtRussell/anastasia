@@ -150,6 +150,15 @@ void anastasia_host_camera_open(void) { cam_on = 1; cam_opens++; cam_t0 = g_ms; 
 void anastasia_host_camera_close(void) { cam_on = 0; }
 int  anastasia_host_camera_state(void) { return !cam_on ? CAMERA_OFF : g_ms - cam_t0 < 500 ? CAMERA_STARTING : getenv("SIM_NOCAM") ? CAMERA_FAILED : CAMERA_LIVE; }
 void anastasia_host_camera_turn(int r) { (void)r; }
+void anastasia_host_camera_why(char *o, int n) { snprintf(o, n, "At: finding the sensor\nMemory: 92 KB free, largest 31 KB\nE (8123) camera: sensor read 3107 failed\nE (8130) sc202cs: Get sensor ID failed\n"); }
+bool anastasia_host_crash_report(char *o, int n)
+{
+    if (!getenv("SIM_CRASH")) return false;
+    int p = snprintf(o, n, "Cause: crash (4)\nStack protection fault in \"isp_task\", core 0, after 31 s\nPC 400fb0e8 SP 4ff3a210\n");
+    for (int i = 0; i < 24; i++) p += snprintf(o + p, n - p, "400fb0e%x%s", i & 15, i % 6 == 5 ? "\n" : " ");
+    snprintf(o + p, n - p, "Camera: live, first picture   Memory: 92 KB, largest 31 KB\nE (8123) camera: sensor write 3e01 failed and some much longer words follow here\nE (8130) ISP: failed to set exposure\nE (8131) ISP: failed again\n");
+    return true;
+}
 const uint16_t *anastasia_host_camera_frame(uint32_t *seq)
 {
     static uint16_t b[1280 * 720]; static int bw; *seq = g_ms / 33;

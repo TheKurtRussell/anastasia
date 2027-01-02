@@ -111,6 +111,9 @@ int  anastasia_host_tilt(void);
 int  anastasia_host_rotation_load(void);        /* the orientation saved with Rotate Lock */
 void anastasia_host_rotation_save(int r);
 
+/* True if the last run ended in a crash, with the details as text. */
+bool anastasia_host_crash_report(char *out, int len);
+
 /* --- Camera --------------------------------------------------------------- */
 enum { CAMERA_OFF, CAMERA_STARTING, CAMERA_LIVE, CAMERA_FAILED };
 void anastasia_host_camera_open(void);          /* in the background; the camera runs only between these two */
@@ -119,6 +122,7 @@ int  anastasia_host_camera_state(void);
 void anastasia_host_camera_turn(int r);         /* how the device is held, as in display_rotate */
 /* Newest preview frame, the size of the whole screen, RGB565. NULL if none yet.
  * It stays valid until the next call. seq changes with every new frame. */
+void anastasia_host_camera_why(char *out, int len);      /* after CAMERA_FAILED: which step, and the library's words */
 const uint16_t *anastasia_host_camera_frame(uint32_t *seq);
 void anastasia_host_camera_shoot(void);         /* ends up in the camera roll (photos.h) */
 

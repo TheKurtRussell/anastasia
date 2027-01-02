@@ -44,7 +44,7 @@ static lv_obj_t *glass(lv_obj_t *p, const char *t, int x, int y, int w, int h, l
 }
 
 /* ---- camera -------------------------------------------------------------- */
-static lv_obj_t *s_live, *s_msg, *s_retry, *s_shutter, *s_roll, *s_flash, *s_count, *s_timerb;
+static lv_obj_t *s_live, *s_msg, *s_why, *s_retry, *s_shutter, *s_roll, *s_flash, *s_count, *s_timerb;
 static lv_image_dsc_t s_live_d, s_roll_d; static uint32_t s_seq, s_flash_at, s_fire_at;
 static bool s_open; static int s_delay, s_seen_saved;
 
@@ -81,7 +81,8 @@ static void camera_tick(void)
     else if (ph.state == PHOTOS_NO_CARD) set(s_msg, "Insert a microSD card to save photos");
     else set(s_msg, "");
     lv_obj_set_style_bg_opa(s_msg, *lv_label_get_text(s_msg) && st == CAMERA_LIVE ? LV_OPA_COVER : LV_OPA_TRANSP, 0);      /* readable over any picture */
-    show(s_retry, st == CAMERA_FAILED);
+    if (st == CAMERA_FAILED && lv_obj_has_flag(s_why, LV_OBJ_FLAG_HIDDEN)) { char b[480]; anastasia_host_camera_why(b, sizeof(b)); set(s_why, b); }
+    show(s_why, st == CAMERA_FAILED); show(s_retry, st == CAMERA_FAILED);
     picture(s_roll, &s_roll_d, photos_thumb(0), PHOTO_THUMB, PHOTO_THUMB, false);
     if (s_flash_at && lv_tick_elaps(s_flash_at) > 90) { s_flash_at = 0; show(s_flash, false); }
     if (s_fire_at) {
@@ -103,6 +104,7 @@ void show_camera(void)
     s_msg = ui_line(s_full, "", w / 2 - 270, h / 2 - 24, 540, 0xFFFFFF, F20); lv_obj_set_style_text_align(s_msg, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_height(s_msg, 48); lv_obj_set_style_pad_top(s_msg, 12, 0); lv_obj_set_style_radius(s_msg, 24, 0); lv_obj_set_style_bg_color(s_msg, lv_color_hex(GLASS), 0);
     s_retry = glass(s_full, "Try again", w / 2 - 90, h / 2 + 40, 180, 60, retry_cb); show(s_retry, false);
+    s_why = ui_line(s_full, "", 40, h / 2 + 120, w - 80 - (p ? 0 : 200), 0xC0C0C0, F14); lv_label_set_long_mode(s_why, LV_LABEL_LONG_WRAP); lv_obj_set_height(s_why, LV_SIZE_CONTENT); show(s_why, false);
     s_count = ui_line(s_full, "", 0, h / 4, w, 0xFFFFFF, &lv_font_montserrat_48); lv_obj_set_style_text_align(s_count, LV_TEXT_ALIGN_CENTER, 0); show(s_count, false);
     glass(s_full, LV_SYMBOL_LEFT "  Home", 20, 56, 140, 56, home_cb);
     s_timerb = glass(s_full, timer_name(), p ? w - 170 : 20, p ? 56 : h - 76, 150, 56, timer_cb);

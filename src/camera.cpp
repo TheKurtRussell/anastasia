@@ -23,9 +23,11 @@
 #include <unistd.h>
 #include "anastasia_ui.h"
 #include "photos.h"
+#include "crash.h"
 #include "driver/jpeg_encode.h"
 #include "driver/ppa.h"
 #include "esp_cache.h"
+#include "esp_log.h"
 #include "esp_cam_sensor_xclk.h"
 #include "esp_sccb_i2c.h"
 #include "esp_sccb_io_interface.h"
@@ -43,11 +45,21 @@ static constexpr size_t   FRAME = (size_t)CW * CH * 2;
 struct Io { esp_sccb_io_t ops; uint16_t addr; };      /* ops first: the library sees only that */
 static esp_err_t io_write(esp_sccb_io_t *io, const uint8_t *d, size_t n, int) {
     if (((Io *)io)->addr != SENSOR) return ESP_ERR_NOT_FOUND;
-    return lgfx::i2c::transactionWrite(M5.In_I2C.getPort(), SENSOR, d, n, I2C_HZ).has_value() ? ESP_OK : ESP_FAIL;
+    for (int k = 0; k < 4; k++) {                     /* the library gives up on the first failure, so try again here */
+        if (k) vTaskDelay(1);
+        if (lgfx::i2c::transactionWrite(M5.In_I2C.getPort(), SENSOR, d, n, I2C_HZ).has_value()) return ESP_OK;
+    }
+    ESP_LOGE("camera", "sensor write %02x%02x failed", d[0], n > 1 ? d[1] : 0);
+    return ESP_FAIL;
 }
 static esp_err_t io_read(esp_sccb_io_t *io, const uint8_t *w, size_t wn, uint8_t *r, size_t rn, int) {
     if (((Io *)io)->addr != SENSOR) return ESP_ERR_NOT_FOUND;
-    return lgfx::i2c::transactionWriteRead(M5.In_I2C.getPort(), SENSOR, w, wn, r, rn, I2C_HZ).has_value() ? ESP_OK : ESP_FAIL;
+    for (int k = 0; k < 4; k++) {
+        if (k) vTaskDelay(1);
+        if (lgfx::i2c::transactionWriteRead(M5.In_I2C.getPort(), SENSOR, w, wn, r, rn, I2C_HZ).has_value()) return ESP_OK;
+    }
+    ESP_LOGE("camera", "sensor read %02x%02x failed", w[0], wn > 1 ? w[1] : 0);
+    return ESP_FAIL;
 }
 static esp_err_t io_wv16(esp_sccb_io_t *, const uint8_t *, size_t, int) { return ESP_ERR_NOT_SUPPORTED; }
 static esp_err_t io_rv16(esp_sccb_io_t *, uint8_t *, size_t, int) { return ESP_ERR_NOT_SUPPORTED; }
@@ -154,20 +166,23 @@ static void fix_black_level(void) {
     const uint8_t hi[3] = { 0x39, 0x07, (uint8_t)(v & 0xE0) }, lo[3] = { 0x39, 0x08, 0x00 };
     lgfx::i2c::transactionWrite(port, SENSOR, hi, 3, I2C_HZ); lgfx::i2c::transactionWrite(port, SENSOR, lo, 3, I2C_HZ);
 }
+static std::atomic<bool> s_inited{false};
 static bool init_once(void) {
-    static bool done = false;
-    if (done) return true;
+    if (s_inited) return true;
+    crash_step("finding the sensor");
     static esp_video_init_csi_config_t csi = {};
     csi.sccb_config.init_sccb = false;
     csi.sccb_config.i2c_handle = (i2c_master_bus_handle_t)&csi;      /* only has to be non-null: see __wrap_sccb_new_i2c_io */
     csi.sccb_config.freq = I2C_HZ;
     csi.reset_pin = GPIO_NUM_NC; csi.pwdn_pin = GPIO_NUM_NC; csi.dont_init_ldo = true;
     esp_video_init_config_t cfg = {}; cfg.csi = &csi;
-    if (esp_video_init_with_flags(&cfg, ESP_VIDEO_INIT_FLAGS_MIPI_CSI | ESP_VIDEO_INIT_FLAGS_ISP) != ESP_OK) {
+    const esp_err_t e = esp_video_init_with_flags(&cfg, ESP_VIDEO_INIT_FLAGS_MIPI_CSI | ESP_VIDEO_INIT_FLAGS_ISP);
+    if (e != ESP_OK) {
+        ESP_LOGE("camera", "start: %s", esp_err_to_name(e));
         esp_video_deinit_with_flags(ESP_VIDEO_INIT_FLAGS_MIPI_CSI | ESP_VIDEO_INIT_FLAGS_ISP);
         return false;
     }
-    return done = true;
+    return s_inited = true;
 }
 
 static void stream(void) {
@@ -175,11 +190,13 @@ static void stream(void) {
     void *map[NB] = {}; size_t len[NB] = {}; bool on = false;
     int fd = open(ESP_VIDEO_MIPI_CSI_DEVICE_NAME, O_RDONLY);
     auto setup = [&]() -> bool {
-        if (fd < 0) return false;
+        crash_step("opening the video device"); if (fd < 0) return false;
+        crash_step("setting the picture format");
         v4l2_format f = {}; f.type = type;
         if (ioctl(fd, VIDIOC_G_FMT, &f)) return false;
         f.fmt.pix.pixelformat = V4L2_PIX_FMT_RGB565;
         if (ioctl(fd, VIDIOC_S_FMT, &f) || ioctl(fd, VIDIOC_G_FMT, &f) || f.fmt.pix.width != CW || f.fmt.pix.height != CH) return false;
+        crash_step("getting frame memory");
         timeval t = { 0, 300000 }; ioctl(fd, VIDIOC_S_DQBUF_TIMEOUT, &t);        /* so closing never hangs */
         v4l2_requestbuffers q = {}; q.count = NB; q.type = type; q.memory = V4L2_MEMORY_MMAP;
         if (ioctl(fd, VIDIOC_REQBUFS, &q) || q.count < NB) return false;
@@ -191,13 +208,17 @@ static void stream(void) {
             map[i] = m; len[i] = b.length;
             if (ioctl(fd, VIDIOC_QBUF, &b)) return false;
         }
+        crash_step("starting the stream");
         fix_black_level();
         int t2 = type; on = ioctl(fd, VIDIOC_STREAMON, &t2) == 0;
         return on;
     };
     for (auto &b : s_fb) if (!b) b = (uint8_t *)psram(FRAME);
-    bool ok = s_fb[0] && s_fb[1] && s_fb[2] && setup();
-    int misses = 0;
+    bool ok = s_fb[0] && s_fb[1] && s_fb[2];
+    if (!ok) crash_step("getting preview memory");
+    ok = ok && setup();
+    int misses = 0, frames = 0;
+    if (ok) crash_step("waiting for the first picture");
     while (ok && !s_quit) {
         v4l2_buffer b = {}; b.type = type; b.memory = V4L2_MEMORY_MMAP;
         if (ioctl(fd, VIDIOC_DQBUF, &b)) { if (++misses > 10) ok = false; vTaskDelay(1); continue; }   /* about 3 s without a picture */
@@ -207,15 +228,18 @@ static void stream(void) {
             if (s_shoot.exchange(false)) shoot(map[b.index], r);
             int w = 0; while (w == s_latest || w == s_held) w++;              /* neither newest nor on screen */
             if (make_preview(map[b.index], s_fb[w], r)) { s_frame_rot = r; s_latest = w; s_seq++; s_state = CAMERA_LIVE; }
+            if (++frames == 1) crash_step("live, first picture"); else if (frames == 30) crash_step("live, 1 second"); else if (frames % 300 == 0) crash_step("live, 10 seconds or more");
         }
         if (ioctl(fd, VIDIOC_QBUF, &b)) ok = false;
     }
+    if (ok) crash_step("closing");
     if (on) { int t2 = type; ioctl(fd, VIDIOC_STREAMOFF, &t2); }
     for (int i = 0; i < NB; i++) if (map[i]) munmap(map[i], len[i]);
     if (fd >= 0) { v4l2_requestbuffers q = {}; q.type = type; q.memory = V4L2_MEMORY_MMAP; ioctl(fd, VIDIOC_REQBUFS, &q); close(fd); }
-    if (!ok) s_state = CAMERA_FAILED;
+    if (ok) crash_step("closed"); else s_state = CAMERA_FAILED;
 }
 static void camera_task(void *) {
+    crash_step("preparing");
     if (!s_ppa) { ppa_client_config_t pc = {}; pc.oper_type = PPA_OPERATION_SRM; if (ppa_register_client(&pc, &s_ppa) == ESP_OK) probe_mirror(); }
     if (!s_enc) { jpeg_encode_engine_cfg_t ec = {}; ec.timeout_ms = 200; jpeg_new_encoder_engine(&ec, &s_enc); }
     if (s_ppa && s_enc && init_once()) stream(); else s_state = CAMERA_FAILED;
@@ -227,12 +251,16 @@ static void camera_task(void *) {
     vTaskDelete(NULL);
 }
 
+extern "C" void anastasia_host_camera_why(char *o, int len) { crash_describe_now(o, len); }
+
 /* ---- for the UI (loop thread) -------------------------------------------- */
 static void start(void) {
     static esp_cam_sensor_xclk_handle_t xclk;
     if (!xclk && esp_cam_sensor_xclk_allocate(ESP_CAM_SENSOR_XCLK_ESP_CLOCK_ROUTER, &xclk) == ESP_OK) {
         esp_cam_sensor_xclk_config_t xc = {}; xc.esp_clock_router_cfg.xclk_pin = GPIO_NUM_36; xc.esp_clock_router_cfg.xclk_freq_hz = 24000000;
-        esp_cam_sensor_xclk_start(xclk, &xc);
+        if (esp_cam_sensor_xclk_start(xclk, &xc) != ESP_OK) ESP_LOGE("camera", "no sensor clock");
+    }
+    if (!s_inited) {
         /* Reset the sensor now that it has a clock: bit 6 of the first I/O chip
          * (speaker and headphone chip). Charging is on the other one. */
         auto &io = M5.getIOExpander(0);

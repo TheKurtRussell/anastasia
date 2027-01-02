@@ -68,6 +68,13 @@ jobs:
 
           ls -l site
 
+      # To turn the addresses in a crash note back into source lines
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-elf
+          path: .pio/build/anastasia/firmware.elf
+          retention-days: 30
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

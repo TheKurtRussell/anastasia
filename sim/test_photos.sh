@@ -25,7 +25,8 @@ r "open Camera;see Starting;listen 1;camera 1;not Starting;fits;at 1196,360;list
 r "open Camera;listen 1;tilt 0;opened 1;camera 1;fits;tilt 2;opened 1;tilt 3;opened 1;fits;at 360,10:360,140;see Control Center;camera 1;at 640,700;$H;listen 1;camera 0"
 # timer: counts down, second tap cancels
 r "open Camera;listen 1;tap Timer off;see Timer 3s;at 1196,360;see 3;listen 1;at 1196,360;listen 4;$H;open Photos;listen 2;see 8 photos;tap Home;open Camera;listen 1;tap Timer 3s;see Timer 10s;tap Timer 10s;see Timer off;tap Timer off;at 1196,360;listen 5;$H;open Photos;listen 2;see 9 photos"
-SIM_NOCAM=1 r "open Camera;listen 1;see didn't start;fits;tap Try again;opened 2;listen 1;see Try again;$H;camera 0"
+SIM_NOCAM=1 r "open Camera;listen 1;see didn't start;see finding the sensor;fits;shot f1;tap Try again;opened 2;listen 1;see Try again;$H;camera 0"
+SIM_CRASH=1 r "see Restarted after;fits;shot f2;tilt 0;see Restarted after;fits;tap OK;not Restarted;open Camera;listen 1;camera 1"
 SIM_CARD= r "open Photos;listen 1;see Insert;fits;tap Camera;listen 1;see Insert a microSD;at 1196,360;listen 1;see Not saved;$H;listen 1;camera 0"
 mkdir $T/empty; SIM_CARD=$T/empty r "open Photos;listen 1;see No photos yet;fits;tilt 0;see No photos yet;fits;at 620,100;listen 1;camera 1;at 360,1184;listen 2;at 80,1184;listen 1;see 1 of 1;tap Delete;tap Delete it;listen 1;see No photos yet"
 # viewer: swipe both ways, ends, tap hides controls, zoom and pan, turn keeps the place, slideshow, delete

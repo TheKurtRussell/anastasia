@@ -1838,6 +1838,21 @@ static void rotate_to(int r)
     if (cc) open_control_center();
 }
 
+static void crash_ok_cb(lv_event_t *e) { lv_obj_delete(lv_event_get_user_data(e)); }
+static void show_crash_report(void)
+{
+    static char b[1200];
+    if (!anastasia_host_crash_report(b, sizeof(b))) return;
+    lv_obj_t *c = card(lv_layer_top());                     /* fits either way round */
+    lv_obj_set_size(c, 680, LV_SIZE_CONTENT); lv_obj_set_style_pad_all(c, 24, 0); lv_obj_center(c);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(c, 16, 0);
+    text(c, "Restarted after a problem", theme()->text, &lv_font_montserrat_28);
+    lv_obj_t *l = text(c, b, theme()->muted, &lv_font_montserrat_20);
+    lv_obj_set_width(l, 632); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    text(c, "A photo of this helps find the cause.", theme()->text, &lv_font_montserrat_20);
+    ui_button(c, "OK", 0, 0, 632, 60, theme()->accent, 0xFFFFFF, crash_ok_cb, c);
+}
+
 static void music_timer_cb(lv_timer_t *t) { (void)t; ui_music_tick(); ui_files_tick(); ui_photos_tick(); }
 
 static void tilt_timer_cb(lv_timer_t *t)
@@ -1901,6 +1916,7 @@ void anastasia_build_ui(void)
     int r = anastasia_host_rotlock_get() ? anastasia_host_rotation_load() : anastasia_host_tilt();
     if (r >= 0 && r <= 3) rotate_to(r);
     lv_timer_create(tilt_timer_cb, 200, NULL);
+    show_crash_report();
 }
 
 void anastasia_sim_goto(int which)

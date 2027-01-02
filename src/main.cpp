@@ -31,6 +31,7 @@
 #include "music.h"
 #include "files.h"
 #include "photos.h"
+#include "crash.h"
 
 /* ---------------------------------------------------------------------------
  * Orientation — landscape, battery in the RIGHT hand. M5GFX rotation 3 = 270.
@@ -781,6 +782,7 @@ static void seed_rtc_if_unset(void) {
 }
 
 void setup(void) {
+    crash_begin();
     auto cfg = M5.config();
     /* Ask the DSI panel for three frame buffers BEFORE init so we can page-flip
      * without waiting for vsync (tear-free + responsive). Only changes buffer
