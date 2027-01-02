@@ -1,7 +1,7 @@
 #!/bin/bash
 # Turn the device on every screen: layouts must fit, and nothing in progress may be lost.
 cd "$(dirname "$0")"; bad=0; export SIM_STORE=$(mktemp -d)
-r() { ./anastasia_sim run "$1" || bad=1; }
+r() { timeout 90 ./anastasia_sim run "$1" || bad=1; }
 UP=$(printf '\xef\x80\xa8')
 # all four directions, flat = stay put, back again
 r "fits;tilt 0;rot 0;fits;shot p_home;tilt -1;rot 0;tilt 2;rot 2;see Calendar;tilt 1;rot 1;see Calendar;tilt 3;rot 3;fits"

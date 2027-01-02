@@ -684,6 +684,7 @@ static void al_open(org_item_t *it, int32_t at, int32_t occ, int32_t now)
     s_al_missed = now - at > 10; s_al_occ = occ;
     s_al_id = it->id; s_al_since = lv_tick_get(); s_al_loop = !s_al_missed;
     al_build(it);
+    ui_music_tick();                                          /* music steps aside first */
     play(anastasia_host_alarm_tone_get(), s_al_loop);
 }
 void ui_org_rotated(void)
@@ -713,3 +714,4 @@ void ui_org_tick(const anastasia_datetime_t *n)
     if (it) al_open(it, at, occ, now);
 }
 void ui_sound_preview(int which) { if (!s_al) play(which, false); }
+bool ui_alarm_ringing(void) { return s_al && s_al_loop; }

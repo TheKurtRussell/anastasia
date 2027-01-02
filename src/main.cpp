@@ -17,6 +17,8 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <LittleFS.h>
+#include <SPI.h>
+#include <SD.h>
 #include <esp_sntp.h>
 #include <M5Unified.h>
 #include <lvgl.h>
@@ -25,6 +27,7 @@
 #include "esp_cache.h"                                /* cache write-back to PSRAM */
 #include "driver/ppa.h"                               /* hardware rotation engine */
 #include "anastasia_ui.h"
+#include "music.h"
 
 /* ---------------------------------------------------------------------------
  * Orientation — landscape, battery in the RIGHT hand. M5GFX rotation 3 = 270.
@@ -356,8 +359,12 @@ extern "C" void anastasia_host_rotation_save(int r) {
 static bool     g_sound_on = true;
 static int      g_volume   = 70;      /* 0..100 */
 static int      g_tone     = 0;
-static bool     g_amp_on   = false;
+static volatile bool g_amp_on = false;
 static uint32_t g_amp_idle = 0;
+enum { CH_ALERT = 0, CH_MUSIC = 1 };      /* speaker channels; they mix */
+static volatile bool g_headphones = false, g_music_wants = false;
+static bool     g_spk_en   = true;
+static SemaphoreHandle_t g_spk_lock = nullptr;
 
 static void apply_volume(void) {
     /* The driver squares this, which already gives a natural-feeling taper. */
@@ -365,22 +372,109 @@ static void apply_volume(void) {
 }
 extern "C" void anastasia_host_sound_stop(void) {
     if (!g_amp_on) return;
-    M5.Speaker.stop();
+    M5.Speaker.stop(CH_ALERT);
     /* stop() is a request: wait until the player has let go of the buffer. */
-    for (int i = 0; i < 50 && M5.Speaker.isPlaying(); i++) delay(1);
+    for (int i = 0; i < 50 && M5.Speaker.isPlaying(CH_ALERT); i++) delay(1);
+}
+/* Headphones: silence the speaker, except for alarms. SPK_EN is bit 1 and the
+ * jack's detect line bit 7 (high = plugged) of the first I/O expander. */
+static void route_audio(void) {
+    static uint32_t last = 0;
+    if (millis() - last < 300) return;
+    last = millis();
+    auto &io = M5.getIOExpander(0);
+    g_headphones = io.digitalRead(7);
+    const bool spk = !g_headphones || M5.Speaker.isPlaying(CH_ALERT);
+    if (spk != g_spk_en) { io.digitalWrite(1, spk); g_spk_en = spk; }
+}
+/* Loop thread only: switching the codec on and off uses the shared I2C bus. */
+static bool amp_start(void) {
+    if (g_amp_on) return true;
+    if (!M5.Speaker.begin()) return false;
+    g_spk_en = true; g_amp_idle = millis(); apply_volume();
+    g_amp_on = true;
+    return true;
 }
 extern "C" void anastasia_host_sound_play(const int16_t *pcm, size_t n, bool loop) {
     if (!g_sound_on || !g_volume || !pcm || !n) return;
-    if (!g_amp_on && !M5.Speaker.begin()) return;
-    g_amp_on = true; g_amp_idle = millis();
+    if (!amp_start()) return;
+    g_amp_idle = millis();
     apply_volume();
-    M5.Speaker.playRaw(pcm, n, 24000, false, loop ? 0 : 1, 0, true);
+    if (!g_spk_en) { M5.getIOExpander(0).digitalWrite(1, true); g_spk_en = true; }
+    M5.Speaker.playRaw(pcm, n, 24000, false, loop ? 0 : 1, CH_ALERT, true);
 }
 /* Power the amplifier down shortly after the last sound. */
 static void sound_idle(void) {
+    if (g_music_wants) { g_music_wants = false; amp_start(); }
     if (!g_amp_on) return;
+    route_audio();
     if (M5.Speaker.isPlaying()) { g_amp_idle = millis(); return; }
-    if (millis() - g_amp_idle > 1500) { M5.Speaker.end(); g_amp_on = false; }
+    /* Never while the music thread is handing over a buffer. */
+    if (millis() - g_amp_idle > 1500 && xSemaphoreTake(g_spk_lock, 0) == pdTRUE) {
+        g_amp_on = false;
+        M5.Speaker.end();
+        xSemaphoreGive(g_spk_lock);
+    }
+}
+
+/* --- Music ---------------------------------------------------------------- *
+ * One worker thread does all microSD reading and MP3 decoding, then queues the
+ * sound on its own speaker channel. It never touches I2C.
+ *
+ * The card runs in SPI mode, M5's documented setup for the Tab5. That keeps it
+ * off the SDMMC controller, which the C6 Wi-Fi link uses. 10 MHz is plenty
+ * (MP3s need under 50 KB/s) and was the reliable speed in m5tab-macintosh. */
+extern "C" const char *anastasia_host_card_mount(void) {
+    static bool up = false;
+    if (up) SD.end();                       /* the card may have been swapped */
+    up = false;
+    SPI.begin(43, 39, 44, 42);              /* SCK, MISO, MOSI, CS */
+    for (int i = 0; i < 3 && !up; i++) {
+        if (i) vTaskDelay(pdMS_TO_TICKS(150));
+        up = SD.begin(42, SPI, 10000000, "/sd", 5, false);      /* false: never format */
+    }
+    return up ? "/sd" : NULL;
+}
+extern "C" void anastasia_host_worker_yield(void) { vTaskDelay(1); }
+extern "C" void anastasia_host_audio_flush(void) {
+    if (!g_amp_on) return;
+    M5.Speaker.stop(CH_MUSIC);
+    for (int i = 0; i < 50 && M5.Speaker.isPlaying(CH_MUSIC); i++) vTaskDelay(pdMS_TO_TICKS(1));
+}
+extern "C" bool anastasia_host_image_fit(const uint8_t *data, size_t len, int w, int h, uint16_t *out) {
+    M5Canvas c;
+    c.setPsram(true);
+    c.setColorDepth(lgfx::rgb565_nonswapped);
+    if (!c.createSprite(w, h)) return false;
+    c.fillScreen(0);
+    /* Scale 0 = fit inside w x h. */
+    const bool ok = data[0] == 0x89 ? c.drawPng(data, len, 0, 0, w, h, 0, 0, 0.0f, 0.0f, middle_center)
+                                    : c.drawJpg(data, len, 0, 0, w, h, 0, 0, 0.0f, 0.0f, middle_center);
+    if (ok) memcpy(out, c.getBuffer(), (size_t)w * h * 2);
+    return ok;
+}
+static void music_task(void *arg) {
+    (void)arg;
+    /* The speaker queue holds two buffers while a third is being filled. */
+    static constexpr int NB = 4;
+    int16_t *pcm[NB];
+    for (auto &p : pcm) if (!(p = (int16_t *)ps_malloc(MUSIC_PCM * sizeof(int16_t)))) { vTaskDelete(NULL); return; }
+    for (int b = 0;;) {
+        int rate = 44100, n = music_step(pcm[b], &rate);
+        if (!n) { vTaskDelay(pdMS_TO_TICKS(15)); continue; }
+        if (!g_headphones)                  /* one speaker: play both sides through it */
+            for (int i = 0; i < n; i++) pcm[b][2 * i] = pcm[b][2 * i + 1] = (int16_t)((pcm[b][2 * i] + pcm[b][2 * i + 1]) / 2);
+        for (;;) {
+            xSemaphoreTake(g_spk_lock, portMAX_DELAY);
+            if (g_amp_on) break;
+            xSemaphoreGive(g_spk_lock);
+            g_music_wants = true;           /* the loop thread switches the speaker on */
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        M5.Speaker.playRaw(pcm[b], (size_t)n * 2, (uint32_t)rate, true, 1, CH_MUSIC, false);   /* waits while the queue is full */
+        xSemaphoreGive(g_spk_lock);
+        b = (b + 1) % NB;
+    }
 }
 extern "C" bool anastasia_host_sound_get(void) { return g_sound_on; }
 extern "C" void anastasia_host_sound_set(bool on) {
@@ -697,6 +791,15 @@ void setup(void) {
 
     /* Touch uses M5Unified's raw rotated coordinates directly (no affine
      * calibration — confirmed accurate on device). */
+
+    /* Stereo at the rate nearly all music uses, so it needs no resampling. */
+    {
+        auto sc = M5.Speaker.config();
+        sc.sample_rate = 44100; sc.stereo = true;
+        M5.Speaker.config(sc);
+    }
+    g_spk_lock = xSemaphoreCreateMutex();
+    xTaskCreatePinnedToCore(music_task, "music", 40 * 1024, NULL, 3, NULL, 0);
 
     lv_init();
     lv_tick_set_cb(tick_cb);

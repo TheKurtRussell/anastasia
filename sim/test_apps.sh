@@ -1,7 +1,7 @@
 #!/bin/bash
 # Drive Calendar, Notes, Reminders and alarms with real taps. Each r = one power-on.
 cd "$(dirname "$0")"; bad=0; export SIM_STORE=$(mktemp -d)
-r() { ./anastasia_sim run "$1" || bad=1; }
+r() { timeout 90 ./anastasia_sim run "$1" || bad=1; }
 # reminder: default time is the next full hour, rings on time, loops, snoozes, marks done
 r "see Calendar;see Notes;open Reminders;see No reminders;tap   New;see New reminder;type Take out trash;shot ed_new;at 1215,690;shot ed_rem;see Today at 9:00 PM;tap Save;see Take out trash;see Today, 9:00 PM;tap Home;wait 3500;not Snooze;wait 105;see Snooze;see Take out trash;see Today, 9:00 PM;sound 2;shot alarm;tap Snooze;sound 0;not Snooze;wait 480;not Snooze;wait 125;see Snooze;sound 2;wait 310;see Snooze;sound 0;tap Mark done;not Snooze;open Reminders;see Take out trash;shot rem_done"
 # calendar event on another day; survives a reboot

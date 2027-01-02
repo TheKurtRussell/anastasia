@@ -32,7 +32,15 @@ void show_notes(void);
 void show_reminders(void);
 void ui_org_init(void);
 void ui_org_leave(void);                        /* called before any screen is torn down */
+bool ui_alarm_ringing(void);
 void ui_org_rotated(void);                      /* redo the alarm popup for the new shape */
 void ui_org_tick(const anastasia_datetime_t *now);
 void ui_sound_preview(int which);               /* alarm tone, or CHIME_COUNT for the volume blip */
+
+/* ui_music.c */
+void show_music(void);
+void ui_music_leave(void);
+void ui_music_tick(void);                       /* four times a second */
+void ui_music_cc(lv_obj_t *panel);              /* adds the small player while a song is loaded */
+void ui_music_cc_closed(void);
 #endif

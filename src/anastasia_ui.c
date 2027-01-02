@@ -165,6 +165,7 @@ static void show_sound_status(void)
  * -------------------------------------------------------------------------- */
 static void clear_content(void)
 {
+    ui_music_leave();
     ui_org_leave();                 /* saves an open note before its text box goes away */
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
@@ -221,6 +222,7 @@ static const app_entry_t APPS[] = {
     { "Calendar",   NULL,               0xFF453A, show_calendar   },   /* icon = today's date */
     { "Notes",      LV_SYMBOL_EDIT,     0xE0A800, show_notes      },
     { "Reminders",  LV_SYMBOL_LIST,     0x30A14E, show_reminders  },
+    { "Music",      LV_SYMBOL_AUDIO,    0xFF2D55, show_music      },
     { "Calculator", LV_SYMBOL_PLUS,     0xFF9F0A, show_calculator },
     { "Settings",   LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings   },
 };
@@ -1583,6 +1585,7 @@ static void tick_cb(lv_timer_t *t)
  * -------------------------------------------------------------------------- */
 static void cc_close(void)
 {
+    ui_music_cc_closed();
     if (s_cc) { lv_obj_del(s_cc); s_cc = NULL; s_cc_wifi = s_cc_air = s_cc_rot = NULL; }
 }
 static void cc_backdrop_cb(lv_event_t *e) { (void)e; cc_close(); }
@@ -1733,6 +1736,8 @@ static void open_control_center(void)
     lv_obj_set_width(vol, LV_PCT(100));
     lv_obj_set_style_bg_color(vol, lv_color_hex(theme()->surface), LV_PART_MAIN);
 
+    ui_music_cc(panel);
+
     /* Toggle row */
     lv_obj_t *trow = lv_obj_create(panel);
     lv_obj_remove_style_all(trow);
@@ -1799,6 +1804,8 @@ static void rotate_to(int r)
     if (cc) open_control_center();
 }
 
+static void music_timer_cb(lv_timer_t *t) { (void)t; ui_music_tick(); }
+
 static void tilt_timer_cb(lv_timer_t *t)
 {
     (void)t;
@@ -1854,6 +1861,7 @@ void anastasia_build_ui(void)
     lv_obj_add_event_cb(trigger, cc_trigger_cb, LV_EVENT_ALL, NULL);
 
     lv_timer_create(tick_cb, 1000, NULL);
+    lv_timer_create(music_timer_cb, 250, NULL);
 
     /* Start the right way up. */
     int r = anastasia_host_rotlock_get() ? anastasia_host_rotation_load() : anastasia_host_tilt();

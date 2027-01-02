@@ -12,6 +12,7 @@
 #include "lvgl.h"
 #include "anastasia_ui.h"
 #include "organizer.h"
+#include "music.h"
 
 static int W = 1280, H = 720;          /* swapped by rotation */
 static uint16_t fb[1280 * 720];
@@ -120,9 +121,28 @@ static void sim_indev_read(lv_indev_t *drv, lv_indev_data_t *data)
     data->state = g_click ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
+/* Music: $SIM_CARD is the microSD card. The worker runs here, as fast as the sound would be used up. */
+const char *anastasia_host_card_mount(void) { return getenv("SIM_CARD"); }
+static double sim_heard, sim_queued; static int sim_frames;
+void anastasia_host_audio_flush(void) { sim_queued = sim_heard; }
+void anastasia_host_worker_yield(void) {}
+bool anastasia_host_image_fit(const uint8_t *d, size_t n, int w, int h, uint16_t *o)
+{
+    FILE *f = fopen("/tmp/simart", "wb"); fwrite(d, 1, n, f); fclose(f);
+    char c[200]; snprintf(c, sizeof(c), "convert /tmp/simart -resize %dx%d -background black -gravity center -extent %dx%d -depth 8 rgb:- 2>/dev/null", w, h, w, h);
+    FILE *p = popen(c, "r"); uint8_t x[3]; int k = 0;
+    while (k < w * h && fread(x, 1, 3, p) == 3) o[k++] = (uint16_t)((x[0] >> 3) << 11 | (x[1] >> 2) << 5 | x[2] >> 3);
+    pclose(p); return k == w * h;
+}
+static void music_pump(void)
+{
+    static int16_t pcm[MUSIC_PCM]; int rate = 44100;
+    sim_heard = g_ms / 1000.0; if (sim_queued < sim_heard) sim_queued = sim_heard;
+    while (sim_queued < sim_heard + 0.2) { int n = music_step(pcm, &rate); if (!n) break; sim_frames += n; sim_queued += (double)n / rate; }
+}
 static void pump(int frames)
 {
-    for (int i = 0; i < frames; i++) { g_ms += 16; lv_timer_handler(); }
+    for (int i = 0; i < frames; i++) { g_ms += 16; music_pump(); lv_timer_handler(); }
 }
 
 static void tap(lv_display_t *d, int x, int y)
@@ -253,6 +273,7 @@ static int run_script(lv_display_t *d, char *script)
         else if (!strncmp(c, "fits", 4)) ok = fits_screen(lv_screen_active()) && fits_screen(lv_layer_top());
         else if (!strncmp(c, "see ", 4)) ok = on_screen(arg) != NULL;
         else if (!strncmp(c, "not ", 4)) ok = on_screen(arg) == NULL;
+        else if (!strncmp(c, "music ", 6)) { sim_frames = 0; pump(60); ok = (sim_frames > 0) == (atoi(arg) > 0); }
         else if (!strncmp(c, "sound ", 6)) ok = sim_playing == atoi(arg);
         else if (!strncmp(c, "shot ", 5)) { lv_refr_now(d); shot(arg); }
         else ok = false;
