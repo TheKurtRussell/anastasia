@@ -10,9 +10,9 @@ SRCS=$(find lvgl/src -name '*.c')
 gcc -O2 -w \
     -I lvgl -I "$SIM" -I ../src -I ../include \
     -DLV_CONF_PATH="\"$SIM/../include/lv_conf.h\"" \
-    $SRCS ../src/anastasia_ui.c sim_main.c -lm -o anastasia_sim
+    $SRCS ../src/*.c sim_main.c -lm -o anastasia_sim
 
-for screen in home clock settings settime wifi dashboard cc calc; do
+for screen in home clock settings settime wifi dashboard cc calc calendar notes reminders; do
     ./anastasia_sim "$screen"
     convert "out_${screen}.ppm" "anastasia_${screen}.png"
 done

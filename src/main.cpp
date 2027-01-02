@@ -16,6 +16,8 @@
 #include <time.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <LittleFS.h>
+#include <esp_sntp.h>
 #include <M5Unified.h>
 #include <lvgl.h>
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>   /* DPI buffers + panel handle */
@@ -245,12 +247,16 @@ static int weekday_of(int y, int m, int d) {   /* Sakamoto's algorithm, 0=Sunday
     return (y + y/4 - y/100 + y/400 + t[m - 1] + d) % 7;
 }
 
+static bool g_daily_sync = false;
 extern "C" bool anastasia_host_now(anastasia_datetime_t *out) {
     if (!M5.Rtc.isEnabled()) return false;
     auto dt = M5.Rtc.getDateTime();
     out->year   = dt.date.year;   out->month  = dt.date.month;   out->day    = dt.date.date;
     out->weekday = dt.date.weekDay;
     out->hour   = dt.time.hours;  out->minute = dt.time.minutes; out->second = dt.time.seconds;
+    /* Once a day at 3:10 AM, re-sync: corrects drift and daylight-saving changes. */
+    static int synced_day = 0;
+    if (out->hour == 3 && out->minute == 10 && out->day != synced_day) { synced_day = out->day; g_daily_sync = true; }
     return true;
 }
 extern "C" void anastasia_host_set_time(const anastasia_datetime_t *t) {
@@ -291,6 +297,83 @@ static void temp_task(void *arg) {
         g_temp_c = temperatureRead();
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
+}
+
+/* --- Sound ---------------------------------------------------------------- *
+ * M5Unified's speaker driver: I2S on GPIO 26/27/29/30 plus one bit (SPK_EN) on
+ * the first I/O expander. Charging and the C6's power sit on the second one and
+ * are never written here. Everything runs on the loop thread, like all other
+ * I2C. The amplifier is powered only while something plays. */
+static bool     g_sound_on = true;
+static int      g_volume   = 70;      /* 0..100 */
+static int      g_tone     = 0;
+static bool     g_amp_on   = false;
+static uint32_t g_amp_idle = 0;
+
+static void apply_volume(void) {
+    /* The driver squares this, which already gives a natural-feeling taper. */
+    M5.Speaker.setVolume(g_volume ? (uint8_t)(25 + g_volume * 230 / 100) : 0);
+}
+extern "C" void anastasia_host_sound_stop(void) {
+    if (!g_amp_on) return;
+    M5.Speaker.stop();
+    /* stop() is a request: wait until the player has let go of the buffer. */
+    for (int i = 0; i < 50 && M5.Speaker.isPlaying(); i++) delay(1);
+}
+extern "C" void anastasia_host_sound_play(const int16_t *pcm, size_t n, bool loop) {
+    if (!g_sound_on || !g_volume || !pcm || !n) return;
+    if (!g_amp_on && !M5.Speaker.begin()) return;
+    g_amp_on = true; g_amp_idle = millis();
+    apply_volume();
+    M5.Speaker.playRaw(pcm, n, 24000, false, loop ? 0 : 1, 0, true);
+}
+/* Power the amplifier down shortly after the last sound. */
+static void sound_idle(void) {
+    if (!g_amp_on) return;
+    if (M5.Speaker.isPlaying()) { g_amp_idle = millis(); return; }
+    if (millis() - g_amp_idle > 1500) { M5.Speaker.end(); g_amp_on = false; }
+}
+extern "C" bool anastasia_host_sound_get(void) { return g_sound_on; }
+extern "C" void anastasia_host_sound_set(bool on) {
+    g_sound_on = on;
+    if (!on) anastasia_host_sound_stop();
+    prefs.begin("anastasia", false); prefs.putBool("sound", on); prefs.end();
+}
+extern "C" int  anastasia_host_volume_get(void) { return g_volume; }
+extern "C" void anastasia_host_volume_set(int v, bool save) {
+    g_volume = v < 0 ? 0 : v > 100 ? 100 : v;
+    apply_volume();
+    if (save) { prefs.begin("anastasia", false); prefs.putInt("volume", g_volume); prefs.end(); }
+}
+extern "C" int  anastasia_host_alarm_tone_get(void) { return g_tone; }
+extern "C" void anastasia_host_alarm_tone_set(int t) {
+    g_tone = t;
+    prefs.begin("anastasia", false); prefs.putInt("tone", t); prefs.end();
+}
+
+/* --- Saved files: LittleFS on the 8 MB "storage" partition, which the web
+ * flasher never writes. Written to a temporary name and then renamed, so losing
+ * power mid-save leaves the previous version intact. */
+static bool g_fs = false;
+extern "C" void *anastasia_host_store_read(const char *name, size_t *len) {
+    *len = 0;
+    if (!g_fs) return NULL;
+    File f = LittleFS.open(String("/") + name, "r");
+    if (!f) return NULL;
+    size_t n = f.size();
+    void *b = ps_malloc(n + 1);
+    if (b) *len = f.read((uint8_t *)b, n);
+    f.close();
+    return b;
+}
+extern "C" bool anastasia_host_store_write(const char *name, const void *data, size_t len) {
+    if (!g_fs) return false;
+    String path = String("/") + name, tmp = path + ".new";
+    File f = LittleFS.open(tmp, "w");
+    if (!f) return false;
+    bool ok = f.write((const uint8_t *)data, len) == len;
+    f.close();
+    return ok && LittleFS.rename(tmp, path);
 }
 
 extern "C" void *anastasia_host_alloc(size_t bytes) { return ps_malloc(bytes); }
@@ -396,11 +479,18 @@ static void wifi_task(void *arg) {
     snprintf(g_wifi_detail, sizeof(g_wifi_detail), "IP %s", WiFi.localIP().toString().c_str());
     g_wifi_status = 2;
 
-    configTime((long)tz * 3600, 0, "pool.ntp.org", "time.nist.gov");
-    time_t now = 0; t0 = millis();
-    while ((now = time(nullptr)) < 1700000000 && millis() - t0 < 12000) vTaskDelay(pdMS_TO_TICKS(200));
+    /* Zone rules, not a fixed offset: alarms must stay right across daylight saving. */
+    static const char *TZS[] = { "PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "CST6CDT,M3.2.0,M11.1.0",
+                                 "EST5EDT,M3.2.0,M11.1.0", "AST4ADT,M3.2.0,M11.1.0" };
+    sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);
+    configTzTime(TZS[tz < -8 || tz > -4 ? 3 : tz + 8], "pool.ntp.org", "time.nist.gov");
+    /* Wait for a fresh answer; on a re-sync the system clock is already plausible. */
+    bool synced = false; t0 = millis();
+    while (!(synced = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) && millis() - t0 < 12000)
+        vTaskDelay(pdMS_TO_TICKS(200));
+    time_t now = time(nullptr);
 
-    if (now >= 1700000000) {
+    if (synced && now >= 1700000000) {
         struct tm lt; localtime_r(&now, &lt);
         g_rtc_pending_dt.year    = lt.tm_year + 1900;
         g_rtc_pending_dt.month   = lt.tm_mon + 1;
@@ -543,6 +633,9 @@ void setup(void) {
     g_wifi_on  = prefs.getBool("wifi_on", false);
     g_airplane = prefs.getBool("airplane", false);
     g_rotlock  = prefs.getBool("rotlock", false);
+    g_sound_on = prefs.getBool("sound", true);
+    g_volume   = prefs.getInt("volume", 70);
+    g_tone     = prefs.getInt("tone", 0);
     prefs.end();
     seed_rtc_if_unset();
     g_temp_c = temperatureRead();   /* install + seed the sensor on the main
@@ -569,6 +662,8 @@ void setup(void) {
     lv_indev_set_read_cb(indev, touch_cb);
     lv_timer_set_period(lv_indev_get_read_timer(indev), 12);
 
+    /* Formats the partition the first time only. */
+    g_fs = LittleFS.begin(true, "/littlefs", 5, "storage");
     anastasia_build_ui();
 
     /* Auto-sync time on boot if Wi-Fi credentials are saved (unless airplane). */
@@ -584,6 +679,13 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 void loop(void) {
     /* Apply a time synced by the Wi-Fi task on this (single) RTC-owning thread. */
     if (g_rtc_pending) { g_rtc_pending = false; anastasia_host_set_time(&g_rtc_pending_dt); }
+    if (g_daily_sync) {
+        g_daily_sync = false;
+        char ssid[64] = {0};
+        anastasia_host_wifi_get_ssid(ssid, sizeof(ssid));
+        if (!g_airplane && ssid[0]) anastasia_host_wifi_connect();
+    }
     lv_timer_handler();
+    sound_idle();
     delay(4);
 }

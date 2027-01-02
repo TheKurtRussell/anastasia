@@ -11,6 +11,7 @@
 #include <string.h>
 #include "lvgl.h"
 #include "anastasia_ui.h"
+#include "organizer.h"
 
 #define W 1280
 #define H 720
@@ -18,7 +19,42 @@ static uint16_t fb[W * H];
 
 /* Host hooks are firmware-only; the simulator stubs them (UI falls back to its
  * demo clock, and settings aren't persisted between runs). */
-bool anastasia_host_now(anastasia_datetime_t *out) { (void)out; return false; }
+static long sim_t = -1;            /* "run" mode: settable clock, seconds since 1970 */
+static uint32_t g_ms;
+bool anastasia_host_now(anastasia_datetime_t *o)
+{
+    if (sim_t < 0) return false;
+    long t = sim_t + g_ms / 1000; int y, m, d;
+    org_civil((int)(t / 86400), &y, &m, &d);
+    o->year = y; o->month = m; o->day = d; o->weekday = org_weekday((int)(t / 86400));
+    o->hour = t % 86400 / 3600; o->minute = t / 60 % 60; o->second = t % 60;
+    return true;
+}
+static bool sim_snd = true; static int sim_vol = 70, sim_tone, sim_playing;   /* 0 silent 1 once 2 looping */
+void anastasia_host_sound_play(const int16_t *p, size_t n, bool loop) { (void)p; (void)n; sim_playing = sim_snd && sim_vol ? 1 + loop : 0; }
+void anastasia_host_sound_stop(void) { sim_playing = 0; }
+bool anastasia_host_sound_get(void) { return sim_snd; }
+void anastasia_host_sound_set(bool on) { sim_snd = on; if (!on) sim_playing = 0; }
+int  anastasia_host_volume_get(void) { return sim_vol; }
+void anastasia_host_volume_set(int v, bool save) { (void)save; sim_vol = v; }
+int  anastasia_host_alarm_tone_get(void) { return sim_tone; }
+void anastasia_host_alarm_tone_set(int t) { sim_tone = t; }
+/* Saved files live in $SIM_STORE, so a second run acts like a reboot. */
+static FILE *store(const char *n, const char *mode)
+{
+    const char *d = getenv("SIM_STORE"); char p[256]; if (!d) return NULL;
+    snprintf(p, sizeof(p), "%s/%s", d, n); return fopen(p, mode);
+}
+void *anastasia_host_store_read(const char *n, size_t *len)
+{
+    FILE *f = store(n, "rb"); *len = 0; if (!f) return NULL;
+    fseek(f, 0, SEEK_END); *len = (size_t)ftell(f); rewind(f);
+    void *b = malloc(*len + 1); if (fread(b, 1, *len, f) != *len) *len = 0; fclose(f); return b;
+}
+bool anastasia_host_store_write(const char *n, const void *d, size_t len)
+{
+    FILE *f = store(n, "wb"); if (!f) return false; fwrite(d, 1, len, f); fclose(f); return true;
+}
 void anastasia_host_set_time(const anastasia_datetime_t *t) { (void)t; }
 void anastasia_host_load_settings(int *a, int *b, int *c) { (void)a; (void)b; (void)c; }
 void anastasia_host_save_settings(int a, int b, int c) { (void)a; (void)b; (void)c; }
@@ -61,7 +97,6 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     lv_display_flush_ready(d);
 }
 
-static uint32_t g_ms = 0;
 static uint32_t tick_get(void) { return g_ms; }
 
 /* Inject a tap at a screen point so we can preview Clock/Settings too. */
@@ -139,6 +174,54 @@ static int press_keys(lv_display_t *d, const char *keys, const char *want)
     return !ok;
 }
 
+/* Any visible label whose text contains s, topmost layer first. */
+static lv_obj_t *find_text(lv_obj_t *o, const char *s)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(o, &lv_label_class) && strstr(lv_label_get_text(o), s)) return o;
+    for (int i = (int)lv_obj_get_child_count(o) - 1; i >= 0; i--) { lv_obj_t *r = find_text(lv_obj_get_child(o, i), s); if (r) return r; }
+    return NULL;
+}
+static lv_obj_t *on_screen(const char *s) { lv_obj_t *r = find_text(lv_layer_top(), s); return r ? r : find_text(lv_screen_active(), s); }
+static lv_obj_t *find_type(lv_obj_t *o, const lv_obj_class_t *c)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return NULL;
+    if (lv_obj_check_type(o, c)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) { lv_obj_t *r = find_type(lv_obj_get_child(o, i), c); if (r) return r; }
+    return NULL;
+}
+static void shot(const char *name);
+/* run "cmd;cmd;...":  tap TEXT | open APP | at X,Y[:X2,Y2] | type TEXT | wait SECONDS | clock Y-M-D H:M
+ *                     see TEXT | not TEXT | sound 0|1|2 | shot NAME */
+static int run_script(lv_display_t *d, char *script)
+{
+    int bad = 0;
+    for (char *c = strtok(script, ";"); c; c = strtok(NULL, ";")) {
+        while (*c == ' ') c++;
+        char *arg = strchr(c, ' '); arg = arg ? arg + 1 : c; bool ok = true; int x, y, x2, y2, h, mi;
+        if (!strncmp(c, "tap ", 4) || !strncmp(c, "open ", 5)) {
+            lv_obj_t *l = on_screen(arg); lv_area_t a;
+            if ((ok = l != NULL)) { lv_obj_get_coords(l, &a); tap(d, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2 - (c[0] == 'o' ? 70 : 0)); pump(25); }
+        } else if (sscanf(c, "at %d,%d:%d,%d", &x, &y, &x2, &y2) == 4) {
+            g_click = true;
+            for (int i = 0; i <= 10; i++) { g_pt.x = x + (x2 - x) * i / 10; g_pt.y = y + (y2 - y) * i / 10; pump(3); }
+            pump(10); g_click = false; pump(40);
+        } else if (sscanf(c, "at %d,%d", &x, &y) == 2) { tap(d, x, y); pump(25); }
+        else if (!strncmp(c, "type ", 5)) {
+            lv_obj_t *kb = find_type(lv_screen_active(), &lv_keyboard_class), *ta = kb ? lv_keyboard_get_textarea(kb) : NULL;
+            if ((ok = ta != NULL)) { for (char *p = arg; *p; p++) lv_textarea_add_char(ta, *p == '|' ? '\n' : (uint32_t)*p); pump(5); }
+        } else if (!strncmp(c, "wait ", 5)) { for (int i = atoi(arg); i > 0; i--) { g_ms += 840; pump(10); } }
+        else if (sscanf(c, "clock %d-%d-%d %d:%d", &x, &y, &x2, &h, &mi) == 5) { sim_t = org_day(x, y, x2) * 86400L + h * 3600 + mi * 60 - g_ms / 1000; pump(200); }
+        else if (!strncmp(c, "see ", 4)) ok = on_screen(arg) != NULL;
+        else if (!strncmp(c, "not ", 4)) ok = on_screen(arg) == NULL;
+        else if (!strncmp(c, "sound ", 6)) ok = sim_playing == atoi(arg);
+        else if (!strncmp(c, "shot ", 5)) { lv_refr_now(d); shot(arg); }
+        else ok = false;
+        if (!ok) { printf("FAIL  %s\n", c); bad++; shot("fail"); }
+    }
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "home";
@@ -155,6 +238,7 @@ int main(int argc, char **argv)
     lv_indev_set_read_cb(indev, sim_indev_read);
     lv_indev_set_display(indev, d);
 
+    if (strcmp(which, "run") == 0) sim_t = org_day(2027, 1, 1) * 86400L + 20 * 3600;
     anastasia_build_ui();
     if (strcmp(which, "clock") == 0)         anastasia_sim_goto(1);
     else if (strcmp(which, "settings") == 0) anastasia_sim_goto(2);
@@ -163,7 +247,11 @@ int main(int argc, char **argv)
     else if (strcmp(which, "dashboard") == 0) anastasia_sim_goto(5);
     else if (strcmp(which, "cc") == 0)        anastasia_sim_goto(6);
     else if (strcmp(which, "calc") == 0)      anastasia_sim_goto(7);
+    else if (strcmp(which, "calendar") == 0)  anastasia_sim_goto(8);
+    else if (strcmp(which, "notes") == 0)     anastasia_sim_goto(9);
+    else if (strcmp(which, "reminders") == 0) anastasia_sim_goto(10);
     pump(120);
+    if (strcmp(which, "run") == 0) { int bad = run_script(d, argv[2]); if (!bad) puts("ok"); return bad != 0; }
     if (strcmp(which, "calc") == 0 && argc > 2) {      /* calc "<keys>" [answer] [out-name] */
         int bad = press_keys(d, argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
         if (argc <= 4) return bad;
@@ -171,6 +259,12 @@ int main(int argc, char **argv)
     }
     lv_refr_now(d);
 
+    shot(which);
+    return 0;
+}
+
+static void shot(const char *which)
+{
     char name[64];
     snprintf(name, sizeof(name), "out_%s.ppm", which);
     FILE *f = fopen(name, "wb");
@@ -183,5 +277,4 @@ int main(int argc, char **argv)
     }
     fclose(f);
     printf("wrote %s\n", name);
-    return 0;
 }

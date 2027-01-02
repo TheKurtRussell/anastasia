@@ -54,6 +54,7 @@
           </select>
         </label>
       </div>
+      <label class="small" style="display:block;margin-top:12px"><input type="checkbox" id="wipe"> Reset settings and Wi-Fi (leave off to keep them)</label>
       <div class="bar" id="bar"><i id="barFill"></i></div>
       <div id="status"></div>
       <pre id="log"></pre>
@@ -70,12 +71,11 @@
           <li>Download the firmware: <a href="anastasia.bin" download>anastasia.bin</a></li>
           <li>Open <a href="https://espressif.github.io/esptool-js/" target="_blank" rel="noopener">espressif.github.io/esptool-js</a> in Chrome or Edge.</li>
           <li><b>Connect</b> → pick the Tab5's serial port.</li>
-          <li>Set <b>Flash Address</b> to <code>0x0</code>, choose <code>anastasia.bin</code>, then <b>Program</b>.</li>
+          <li>Set <b>Flash Address</b> to <code>0x0</code>, choose <code>anastasia.bin</code>, then <b>Program</b>. (This way resets settings and Wi-Fi; notes and events are kept.)</li>
         </ol>
       </details>
     </div>
 
-    <footer>First boot runs a quick 3-point touch calibration. Hold the screen at startup to recalibrate.</footer>
   </div>
 
   <script type="module">
@@ -125,18 +125,27 @@
 
         const resp = await fetch("anastasia.bin", { cache: "no-store" });
         if (!resp.ok) throw new Error("couldn't fetch firmware (" + resp.status + ")");
-        const data = bufToBinaryString(await resp.arrayBuffer());
+        const image = await resp.arrayBuffer();
+        // Skip 0x9000-0xF000: that's where the Tab5 keeps Wi-Fi details and
+        // settings, and the image only has blanks there. Notes and events live
+        // past the end of the image, so they aren't touched either.
+        const parts = $("wipe").checked
+          ? [{ data: bufToBinaryString(image), address: 0x0 }]
+          : [{ data: bufToBinaryString(image.slice(0, 0x9000)), address: 0x0 },
+             { data: bufToBinaryString(image.slice(0xF000)), address: 0xF000 }];
+        const sizes = parts.map((p) => p.data.length), all = sizes.reduce((a, b) => a + b, 0);
 
         setStatus("Flashing…");
         await esploader.writeFlash({
-          fileArray: [{ data, address: 0x0 }],
+          fileArray: parts,
           flashSize: "keep",
           flashMode: "keep",
           flashFreq: "keep",
           eraseAll: false,
           compress: true,
           reportProgress: (i, written, total) => {
-            const pct = Math.round((written / total) * 100);
+            const before = sizes.slice(0, i).reduce((a, b) => a + b, 0);
+            const pct = Math.round(((before + (written / total) * sizes[i]) / all) * 100);
             barFill.style.width = pct + "%";
             setStatus("Flashing… " + pct + "%");
           },

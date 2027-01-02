@@ -12,15 +12,12 @@
 #include <stdint.h>
 #include "lvgl.h"
 #include "anastasia_ui.h"
+#include "ui_internal.h"
+#include "chime.h"
 
 /* ----------------------------------------------------------------------------
  * Themes (design tokens). Cobalt Blue is the default; Teal and Magenta ship too.
  * -------------------------------------------------------------------------- */
-typedef struct {
-    const char *name;
-    uint32_t bg, surface, text, muted, accent;
-} theme_t;
-
 static const theme_t THEMES[] = {
     { "Cobalt Blue", 0x0B0F14, 0x151C24, 0xE7ECF0, 0x8E9AA6, 0x3B82F6 },
     { "Teal",        0x0E1214, 0x151C20, 0xE7ECEE, 0x99A3A7, 0x1D9E75 },
@@ -50,7 +47,7 @@ static bool s_wifi_filled;
 static lv_obj_t *s_dash_batt, *s_dash_temp, *s_dash_cpu, *s_dash_ram, *s_dash_psram, *s_dash_up;
 static lv_obj_t *s_pages, *s_dots;
 static lv_obj_t *s_expr_label, *s_result_label, *s_degbtn_label;   /* calculator */
-static lv_obj_t *s_cc, *s_cc_wifi, *s_cc_air, *s_cc_rot;   /* control center */
+static lv_obj_t *s_cc, *s_cc_wifi, *s_cc_air, *s_cc_rot, *s_cc_snd;   /* control center */
 static int  s_cc_drag_y0;       /* top-edge drag tracking */
 static bool s_cc_drag_armed;
 
@@ -63,7 +60,9 @@ static void show_dashboard(void);
 static void show_calculator(void);
 static void calc_build(void);
 static void show_graph(void);
+static lv_obj_t *back_button(lv_obj_t *parent);
 static void dashboard_refresh(void);
+static void cc_close(void);
 
 static inline const theme_t *theme(void) { return &THEMES[g_theme]; }
 
@@ -141,11 +140,25 @@ static void build_statusbar(void)
     lv_obj_align(s_status_time, LV_ALIGN_RIGHT_MID, 0, 0);
 }
 
+/* Clock in the status bar, with a mute mark while alarms would be silent. Only
+ * touches the label when it changes, so nothing is redrawn every second. */
+static void show_sound_status(void)
+{
+    if (!s_status_time) return;
+    anastasia_datetime_t dt; get_now(&dt);
+    bool mute = !anastasia_host_sound_get() || !anastasia_host_volume_get();
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%s%d:%02d %s", mute ? LV_SYMBOL_MUTE "   " : "",
+             hour12(dt.hour), dt.minute, dt.hour < 12 ? "AM" : "PM");
+    if (strcmp(lv_label_get_text(s_status_time), buf) != 0) lv_label_set_text(s_status_time, buf);
+}
+
 /* ----------------------------------------------------------------------------
  * Navigation
  * -------------------------------------------------------------------------- */
 static void clear_content(void)
 {
+    ui_org_leave();                 /* saves an open note before its text box goes away */
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
     s_roll_h = s_roll_m = NULL;
@@ -162,6 +175,28 @@ static void nav_set_time_cb(lv_event_t *e)  { (void)e; show_set_time(); }
 static void nav_wifi_cb(lv_event_t *e)      { (void)e; show_wifi(); }
 static void nav_dashboard_cb(lv_event_t *e) { (void)e; show_dashboard(); }
 
+/* Shared with the other UI files (ui_internal.h). */
+const theme_t *ui_theme(void) { return theme(); }
+lv_obj_t *ui_begin(void) { clear_content(); return s_content; }
+lv_obj_t *ui_back_home(lv_obj_t *p) { return back_button(p); }
+lv_obj_t *ui_card(lv_obj_t *p) { return card(p); }
+lv_obj_t *ui_text(lv_obj_t *p, const char *s, uint32_t c, const lv_font_t *f) { return text(p, s, c, f); }
+void ui_now(anastasia_datetime_t *dt) { get_now(dt); }
+void ui_dark_keyboard(lv_obj_t *kb)
+{
+    lv_color_t s = lv_color_hex(theme()->surface), t = lv_color_hex(theme()->text);
+    lv_obj_set_style_text_font(kb, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(theme()->bg), 0);
+    lv_obj_set_style_bg_color(kb, lv_color_mix(t, s, 40), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(kb, t, LV_PART_ITEMS);
+    lv_obj_set_style_shadow_width(kb, 0, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(kb, s, LV_PART_ITEMS | LV_STATE_CHECKED);      /* shift, enter, arrows */
+    lv_obj_set_style_text_color(kb, t, LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(theme()->accent), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(kb, lv_color_hex(theme()->accent), LV_PART_ITEMS | LV_STATE_CHECKED | LV_STATE_PRESSED);
+}
+void ui_close_control_center(void) { cc_close(); }
+
 /* ----------------------------------------------------------------------------
  * App framework + iOS-style springboard. A registry drives swipeable pages of
  * app icons. Add an app = add one entry here plus its show_ function.
@@ -175,6 +210,9 @@ typedef struct {
 
 static const app_entry_t APPS[] = {
     { "Clock",      LV_SYMBOL_BELL,     0x0A84FF, show_clock      },
+    { "Calendar",   NULL,               0xFF453A, show_calendar   },   /* icon = today's date */
+    { "Notes",      LV_SYMBOL_EDIT,     0xE0A800, show_notes      },
+    { "Reminders",  LV_SYMBOL_LIST,     0x30A14E, show_reminders  },
     { "Calculator", LV_SYMBOL_PLUS,     0xFF9F0A, show_calculator },
     { "Settings",   LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings   },
 };
@@ -210,7 +248,12 @@ static void app_icon(lv_obj_t *page, const app_entry_t *app)
     lv_obj_set_flex_flow(icon, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(icon, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_clear_flag(icon, LV_OBJ_FLAG_SCROLLABLE);
-    text(icon, app->icon, 0xFFFFFF, &lv_font_montserrat_28);
+    if (app->icon) text(icon, app->icon, 0xFFFFFF, &lv_font_montserrat_28);
+    else {
+        anastasia_datetime_t dt; get_now(&dt);
+        char day[4]; snprintf(day, sizeof(day), "%d", dt.day % 100);
+        text(icon, day, 0xFFFFFF, &lv_font_montserrat_48);
+    }
 
     lv_obj_t *lbl = text(cell, app->name, theme()->text, NULL);
     lv_obj_set_style_pad_top(lbl, 8, LV_PART_MAIN);
@@ -292,7 +335,7 @@ static lv_obj_t *back_button(lv_obj_t *parent)
     lv_obj_align(b, LV_ALIGN_TOP_LEFT, 0, 6);
     lv_obj_add_event_cb(b, nav_home_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_set_ext_click_area(b, 18);
-    lv_obj_t *l = text(b, LV_SYMBOL_LEFT "  Home", theme()->text, NULL);
+    lv_obj_t *l = text(b, LV_SYMBOL_LEFT "  Home", theme()->text, &lv_font_montserrat_20);
     lv_obj_center(l);
     return b;
 }
@@ -1041,6 +1084,36 @@ static void tz_changed_cb(lv_event_t *e)
     anastasia_host_save_settings(g_theme, g_analog, g_tz);
 }
 
+static void sound_switch_cb(lv_event_t *e)
+{
+    bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    anastasia_host_sound_set(on); show_sound_status();
+    if (on) ui_sound_preview(CHIME_COUNT);
+}
+static void volume_cb(lv_event_t *e)                      /* live while dragging; saved and sampled on release */
+{
+    bool done = lv_event_get_code(e) == LV_EVENT_RELEASED;
+    if (!done && lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
+    anastasia_host_volume_set((int)lv_slider_get_value(lv_event_get_target(e)), done);
+    if (done) { show_sound_status(); ui_sound_preview(CHIME_COUNT); }
+}
+static void tone_cb(lv_event_t *e)
+{
+    int t = (int)lv_dropdown_get_selected(lv_event_get_target(e));
+    anastasia_host_alarm_tone_set(t); ui_sound_preview(t);
+}
+static lv_obj_t *volume_slider(lv_obj_t *parent)
+{
+    lv_obj_t *v = lv_slider_create(parent);
+    lv_slider_set_range(v, 0, 100);
+    lv_slider_set_value(v, anastasia_host_volume_get(), LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(v, lv_color_hex(theme()->accent), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(v, lv_color_hex(theme()->accent), LV_PART_KNOB);
+    lv_obj_set_ext_click_area(v, 14);
+    lv_obj_add_event_cb(v, volume_cb, LV_EVENT_ALL, NULL);
+    return v;
+}
+
 static lv_obj_t *settings_row(lv_obj_t *parent, const char *label)
 {
     lv_obj_t *row = card(parent);
@@ -1077,6 +1150,23 @@ static void show_settings(void)
     if (g_analog) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_set_style_bg_color(sw, lv_color_hex(theme()->accent), LV_PART_INDICATOR | LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, analog_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *rs = settings_row(list, "Sound");
+    lv_obj_t *ssw = lv_switch_create(rs);
+    if (anastasia_host_sound_get()) lv_obj_add_state(ssw, LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(ssw, lv_color_hex(theme()->accent), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(ssw, sound_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *rv = settings_row(list, "Volume");
+    lv_obj_t *vol = volume_slider(rv);
+    lv_obj_set_width(vol, 340);
+    lv_obj_set_style_margin_right(vol, 12, LV_PART_MAIN);
+
+    lv_obj_t *rt = settings_row(list, "Alarm sound");
+    lv_obj_t *tone = lv_dropdown_create(rt);
+    lv_dropdown_set_options(tone, "Chime\nMarimba\nDigital");
+    lv_dropdown_set_selected(tone, (uint32_t)anastasia_host_alarm_tone_get());
+    lv_obj_add_event_cb(tone, tone_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *r3 = settings_row(list, "Timezone");
     lv_obj_t *tz = lv_dropdown_create(r3);
@@ -1209,6 +1299,7 @@ static void wifi_show_password(const char *ssid)
     lv_obj_t *kb = lv_keyboard_create(s_content);
     lv_obj_set_size(kb, LV_PCT(100), 300);
     lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    ui_dark_keyboard(kb);
 
     lv_obj_t *col = lv_obj_create(s_content);
     lv_obj_remove_style_all(col);
@@ -1267,7 +1358,7 @@ static void wifi_fill_list(void)
         lv_obj_add_event_cb(b, wifi_pick_cb, LV_EVENT_CLICKED, NULL);
     }
     if (n == 0)
-        lv_list_add_text(s_wifi_list, "No networks found \xE2\x80\x94 the C6 Wi-Fi firmware may need restoring");
+        lv_list_add_text(s_wifi_list, "No networks found - the C6 Wi-Fi firmware may need restoring");
 }
 
 static void wifi_rescan_cb(lv_event_t *e)
@@ -1320,7 +1411,7 @@ static lv_obj_t *stat_tile(lv_obj_t *grid, const char *label)
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
     text(c, label, theme()->muted, NULL);
-    return text(c, "\xE2\x80\x94", theme()->text, &lv_font_montserrat_28);
+    return text(c, "-", theme()->text, &lv_font_montserrat_28);
 }
 
 static void dashboard_refresh(void)
@@ -1396,15 +1487,13 @@ static void tick_cb(lv_timer_t *t)
     (void)t;
     g_elapsed++;
     anastasia_datetime_t dt; get_now(&dt);
-    if (s_status_time) {
-        char buf[16];
-        snprintf(buf, sizeof(buf), "%d:%02d %s",
-                 hour12(dt.hour), dt.minute, dt.hour < 12 ? "AM" : "PM");
-        /* Only touch the label when the shown minute actually changes, so the
-         * home screen isn't redrawn/pushed every second for nothing. */
-        if (strcmp(lv_label_get_text(s_status_time), buf) != 0)
-            lv_label_set_text(s_status_time, buf);
+    show_sound_status();
+    static int shown_day;
+    if (dt.day != shown_day) {                  /* midnight: the Calendar icon shows the date */
+        if (shown_day && s_pages) show_home();
+        shown_day = dt.day;
     }
+    ui_org_tick(&dt);
     if (s_digital) {
         char buf[16];
         snprintf(buf, sizeof(buf), "%d:%02d:%02d", hour12(dt.hour), dt.minute, dt.second);
@@ -1413,13 +1502,13 @@ static void tick_cb(lv_timer_t *t)
     if (s_wifi_scan_lbl) {
         int ss = anastasia_host_wifi_scan_state();
         lv_label_set_text(s_wifi_scan_lbl,
-                          ss == 1 ? "Scanning\xE2\x80\xA6" : ss == 2 ? "Tap your network" : "");
+                          ss == 1 ? "Scanning..." : ss == 2 ? "Tap your network" : "");
         if (ss == 2 && !s_wifi_filled) { wifi_fill_list(); s_wifi_filled = true; }
     }
     if (s_wifi_status_lbl) {
-        static const char *ST[] = { "Not connected", "Connecting\xE2\x80\xA6",
-                                    "Connected, syncing\xE2\x80\xA6", "Time synced",
-                                    "Failed \xE2\x80\x94 check password / C6 Wi-Fi" };
+        static const char *ST[] = { "Not connected", "Connecting...",
+                                    "Connected, syncing...", "Time synced",
+                                    "Failed - check password / C6 Wi-Fi" };
         int st = anastasia_host_wifi_status();
         if (st < 0 || st > 4) st = 0;
         lv_label_set_text(s_wifi_status_lbl, ST[st]);
@@ -1499,6 +1588,19 @@ static void cc_rot_cb(lv_event_t *e)
     anastasia_host_rotlock_set(on);
     cc_style_toggle(s_cc_rot, on);
 }
+static void cc_sound_style(bool on)
+{
+    cc_style_toggle(s_cc_snd, on);
+    lv_label_set_text(lv_obj_get_child(s_cc_snd, 0), on ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_MUTE);
+}
+static void cc_sound_cb(lv_event_t *e)
+{
+    (void)e;
+    bool on = !anastasia_host_sound_get();
+    anastasia_host_sound_set(on);
+    cc_sound_style(on); show_sound_status();
+    if (on) ui_sound_preview(CHIME_COUNT);
+}
 static void cc_info_cb(lv_event_t *e) { (void)e; cc_close(); show_dashboard(); }
 
 static lv_obj_t *cc_toggle(lv_obj_t *parent, const char *icon, const char *label,
@@ -1568,6 +1670,11 @@ static void open_control_center(void)
     lv_slider_set_value(sld, anastasia_host_get_brightness(), LV_ANIM_OFF);
     lv_obj_add_event_cb(sld, cc_bright_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
+    text(panel, "Volume", theme()->muted, NULL);
+    lv_obj_t *vol = volume_slider(panel);
+    lv_obj_set_width(vol, LV_PCT(100));
+    lv_obj_set_style_bg_color(vol, lv_color_hex(theme()->surface), LV_PART_MAIN);
+
     /* Toggle row */
     lv_obj_t *trow = lv_obj_create(panel);
     lv_obj_remove_style_all(trow);
@@ -1581,6 +1688,8 @@ static void open_control_center(void)
                           anastasia_host_wifi_is_on(), true, cc_wifi_cb);
     s_cc_air  = cc_toggle(trow, LV_SYMBOL_GPS, "Airplane",
                           anastasia_host_airplane_get(), true, cc_air_cb);
+    s_cc_snd  = cc_toggle(trow, LV_SYMBOL_VOLUME_MAX, "Sound", true, true, cc_sound_cb);
+    cc_sound_style(anastasia_host_sound_get());
     s_cc_rot  = cc_toggle(trow, LV_SYMBOL_LOOP, "Rotate Lock",
                           anastasia_host_rotlock_get(), true, cc_rot_cb);
     cc_toggle(trow, LV_SYMBOL_BLUETOOTH, "BLE", false, false, NULL);
@@ -1639,6 +1748,7 @@ void anastasia_build_ui(void)
     lv_obj_set_style_pad_all(s_content, 20, LV_PART_MAIN);
     lv_obj_clear_flag(s_content, LV_OBJ_FLAG_SCROLLABLE);
 
+    ui_org_init();
     show_home();
 
     /* Transparent catcher over the status bar: swipe down here = Control Center.
@@ -1663,5 +1773,8 @@ void anastasia_sim_goto(int which)
     else if (which == 5) show_dashboard();
     else if (which == 6) { show_home(); open_control_center(); }
     else if (which == 7) show_calculator();
+    else if (which == 8) show_calendar();
+    else if (which == 9) show_notes();
+    else if (which == 10) show_reminders();
     else                 show_home();
 }

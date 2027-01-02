@@ -100,6 +100,20 @@ void anastasia_host_airplane_set(bool on);     /* on: all radios off */
 bool anastasia_host_rotlock_get(void);
 void anastasia_host_rotlock_set(bool on);      /* stored; effective once rotation ships */
 
+/* --- Sound ----------------------------------------------------------------- */
+void anastasia_host_sound_play(const int16_t *pcm, size_t samples, bool loop);  /* 24 kHz mono; pcm must stay valid */
+void anastasia_host_sound_stop(void);
+bool anastasia_host_sound_get(void);               /* master on/off */
+void anastasia_host_sound_set(bool on);
+int  anastasia_host_volume_get(void);              /* 0..100 */
+void anastasia_host_volume_set(int pct, bool save);
+int  anastasia_host_alarm_tone_get(void);
+void anastasia_host_alarm_tone_set(int tone);
+
+/* --- Saved files (notes, events). Survive power-off and reflashing. -------- */
+void *anastasia_host_store_read(const char *name, size_t *len);      /* free() it; NULL if none */
+bool  anastasia_host_store_write(const char *name, const void *data, size_t len);
+
 /* --- UI entry points ----------------------------------------------------- */
 
 /* Build the whole UI on the active LVGL screen. Call once, with the LVGL
