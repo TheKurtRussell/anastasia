@@ -48,12 +48,19 @@ void music_prev(void);
 void music_seek(int seconds);
 void music_set_shuffle(bool on);
 void music_set_repeat(int mode);
+void music_play_path(const char *path);             /* any MP3 on the card; loads the library if needed */
+bool music_stale(void);                             /* files changed since the last scan */
 void music_hold(bool on);                           /* silence without changing play/pause */
 const uint16_t *music_art(int *version);            /* NULL = none; version changes with each track */
 
 /* Worker thread: does pending work, then decodes. Returns the number of stereo
  * frames written to pcm (interleaved), or 0 when there is nothing to play. */
 int  music_step(int16_t *pcm, int *rate);
+
+/* Any thread: for code about to move or delete files. */
+void music_mark_stale(void);
+bool music_uses(const char *path);                  /* is this file, or one inside this folder, open? */
+void music_release(void);                           /* stop and close it (soon) */
 
 /* Supplied by the host, called on the worker thread. */
 const char *anastasia_host_card_mount(void);        /* mount (or remount); root path or NULL */

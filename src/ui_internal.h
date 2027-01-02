@@ -44,4 +44,19 @@ void ui_music_leave(void);
 void ui_music_tick(void);                       /* four times a second */
 void ui_music_cc(lv_obj_t *panel);              /* adds the small player while a song is loaded */
 void ui_music_cc_closed(void);
+
+/* ui_files.c */
+void show_files(void);
+void ui_files_leave(void);
+void ui_files_tick(void);
+
+/* Shared widgets (ui_organizer.c) */
+lv_obj_t *ui_plain(lv_obj_t *p, int x, int y, int w, int h);      /* invisible box; taps pass through */
+lv_obj_t *ui_button(lv_obj_t *p, const char *label, int x, int y, int w, int h, uint32_t bg, uint32_t fg, lv_event_cb_t cb, void *ud);
+lv_obj_t *ui_line(lv_obj_t *p, const char *s, int x, int y, int w, uint32_t col, const lv_font_t *f);
+void      ui_skin(lv_obj_t *o);
+void      ui_keyboard_for(lv_obj_t *parent, lv_obj_t *ta, void (*changed)(bool open));
+void      ui_keyboard_open(lv_obj_t *ta);
+bool      ui_keyboard_up(void);
+void      ui_keyboard_gone(void);                                 /* before its parent is deleted */
 #endif

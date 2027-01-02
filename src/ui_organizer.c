@@ -139,6 +139,16 @@ static void keyboard_for(lv_obj_t *parent, lv_obj_t *ta)
     lv_obj_add_event_cb(ta, ta_cb, LV_EVENT_ALL, NULL);
 }
 
+/* For the other UI files. */
+lv_obj_t *ui_plain(lv_obj_t *p, int x, int y, int w, int h) { return plain(p, x, y, w, h); }
+lv_obj_t *ui_button(lv_obj_t *p, const char *l, int x, int y, int w, int h, uint32_t bg, uint32_t fg, lv_event_cb_t cb, void *ud) { return button(p, l, x, y, w, h, bg, fg, cb, ud); }
+lv_obj_t *ui_line(lv_obj_t *p, const char *s, int x, int y, int w, uint32_t col, const lv_font_t *f) { return line(p, s, x, y, w, col, f); }
+void ui_skin(lv_obj_t *o) { skin(o); }
+void ui_keyboard_for(lv_obj_t *parent, lv_obj_t *ta, void (*changed)(bool)) { keyboard_for(parent, ta); s_kb_changed = changed; }
+void ui_keyboard_open(lv_obj_t *ta) { lv_obj_add_state(ta, LV_STATE_FOCUSED); kb_show(ta, true); }
+bool ui_keyboard_up(void) { return s_kb && !lv_obj_has_flag(s_kb, LV_OBJ_FLAG_HIDDEN); }
+void ui_keyboard_gone(void) { s_kb = NULL; s_kb_changed = NULL; }
+
 /* ---- event / reminder editor --------------------------------------------- */
 static org_item_t s_ed;
 static void (*s_ed_back)(void);

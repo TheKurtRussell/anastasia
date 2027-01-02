@@ -13,6 +13,7 @@
 #include "anastasia_ui.h"
 #include "organizer.h"
 #include "music.h"
+#include "files.h"
 
 static int W = 1280, H = 720;          /* swapped by rotation */
 static uint16_t fb[1280 * 720];
@@ -134,6 +135,7 @@ bool anastasia_host_image_fit(const uint8_t *d, size_t n, int w, int h, uint16_t
     while (k < w * h && fread(x, 1, 3, p) == 3) o[k++] = (uint16_t)((x[0] >> 3) << 11 | (x[1] >> 2) << 5 | x[2] >> 3);
     pclose(p); return k == w * h;
 }
+bool anastasia_host_card_space(uint64_t *t, uint64_t *f) { *t = 31900000000ull; *f = 28400000000ull; return true; }
 static void music_pump(void)
 {
     static int16_t pcm[MUSIC_PCM]; int rate = 44100;
@@ -142,7 +144,7 @@ static void music_pump(void)
 }
 static void pump(int frames)
 {
-    for (int i = 0; i < frames; i++) { g_ms += 16; music_pump(); lv_timer_handler(); }
+    for (int i = 0; i < frames; i++) { g_ms += 16; music_pump(); files_step(); lv_timer_handler(); }
 }
 
 static void tap(lv_display_t *d, int x, int y)
@@ -263,6 +265,14 @@ static int run_script(lv_display_t *d, char *script)
             for (int i = 0; i <= 10; i++) { g_pt.x = x + (x2 - x) * i / 10; g_pt.y = y + (y2 - y) * i / 10; pump(3); }
             pump(10); g_click = false; pump(40);
         } else if (sscanf(c, "at %d,%d", &x, &y) == 2) { tap(d, x, y); pump(25); }
+        else if (!strncmp(c, "hold ", 5)) {
+            lv_obj_t *l = on_screen(arg); lv_area_t a;
+            if ((ok = l != NULL)) { lv_obj_get_coords(l, &a); g_pt.x = (a.x1 + a.x2) / 2; g_pt.y = (a.y1 + a.y2) / 2; g_click = true; pump(50); g_click = false; pump(25); }
+        } else if (!strncmp(c, "key ", 4)) {
+            lv_obj_t *kb = find_type(lv_screen_active(), &lv_keyboard_class);
+            if ((ok = kb != NULL)) lv_textarea_set_text(lv_keyboard_get_textarea(kb), arg);
+            pump(5);
+        }
         else if (!strncmp(c, "type ", 5)) {
             lv_obj_t *kb = find_type(lv_screen_active(), &lv_keyboard_class), *ta = kb ? lv_keyboard_get_textarea(kb) : NULL;
             if ((ok = ta != NULL)) { for (char *p = arg; *p; p++) lv_textarea_add_char(ta, *p == '|' ? '\n' : (uint32_t)*p); pump(5); }

@@ -167,6 +167,7 @@ static void show_sound_status(void)
 static void clear_content(void)
 {
     ui_music_leave();
+    ui_files_leave();
     ui_org_leave();                 /* saves an open note before its text box goes away */
     s_digital = s_analog_face = NULL;
     s_hand_h = s_hand_m = s_hand_s = NULL;
@@ -224,6 +225,7 @@ static const app_entry_t APPS[] = {
     { "Notes",      LV_SYMBOL_EDIT,     0xE0A800, show_notes      },
     { "Reminders",  LV_SYMBOL_LIST,     0x30A14E, show_reminders  },
     { "Music",      LV_SYMBOL_AUDIO,    0xFF2D55, show_music      },
+    { "Files",      LV_SYMBOL_DIRECTORY, 0x5E5CE6, show_files      },
     { "Calculator", LV_SYMBOL_PLUS,     0xFF9F0A, show_calculator },
     { "Settings",   LV_SYMBOL_SETTINGS, 0x8E8E93, show_settings   },
 };
@@ -1809,7 +1811,7 @@ static void rotate_to(int r)
     if (cc) open_control_center();
 }
 
-static void music_timer_cb(lv_timer_t *t) { (void)t; ui_music_tick(); }
+static void music_timer_cb(lv_timer_t *t) { (void)t; ui_music_tick(); ui_files_tick(); }
 
 static void tilt_timer_cb(lv_timer_t *t)
 {

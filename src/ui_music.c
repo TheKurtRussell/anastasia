@@ -186,7 +186,7 @@ static void build(void)
 void show_music(void)
 {
     music_status_t m; music_status(&m);
-    if (m.library == MUSIC_UNLOADED || m.library == MUSIC_NO_CARD) music_scan();
+    if (m.library == MUSIC_UNLOADED || m.library == MUSIC_NO_CARD || (music_stale() && !m.playing)) music_scan();
     s_scroll = m.current > 2 ? (m.current - 2) * ROW_H : 0;            /* open at the song that's playing */
     build();
 }

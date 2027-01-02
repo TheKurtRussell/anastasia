@@ -15,7 +15,7 @@ static atomic_int  s_lib, s_count, s_cur = -1, s_pos, s_dur, s_repeat, s_artver;
 static atomic_bool s_playing, s_failed, s_shuffle, s_hold;
 static uint16_t   *s_art[2]; static atomic_bool s_has_art;
 
-enum { C_SCAN = 1, C_PLAY, C_TOGGLE, C_NEXT, C_PREV, C_SEEK, C_SHUFFLE };
+enum { C_SCAN = 1, C_PLAY, C_TOGGLE, C_NEXT, C_PREV, C_SEEK, C_SHUFFLE, C_PATH };
 static struct { int op, arg; } s_q[16]; static atomic_uint s_qw, s_qr;
 static void push(int op, int arg)
 {
@@ -40,6 +40,22 @@ void music_seek(int s)          { s_pos = s; push(C_SEEK, s); }
 void music_set_shuffle(bool on) { s_shuffle = on; push(C_SHUFFLE, on); }
 void music_set_repeat(int m)    { s_repeat = m; }
 void music_hold(bool on)        { s_hold = on; }
+static char s_want[512]; static atomic_bool s_stale, s_drop, s_open;
+void music_play_path(const char *p)
+{
+    snprintf(s_want, sizeof(s_want), "%s", p);
+    if (s_lib != MUSIC_READY || (s_stale && !s_playing)) music_scan();
+    push(C_PATH, 0);
+}
+bool music_stale(void)      { return s_stale; }
+void music_mark_stale(void) { s_stale = true; }
+void music_release(void)    { s_drop = true; }
+static char s_openpath[512];                /* valid while s_open */
+bool music_uses(const char *p)
+{
+    size_t n = strlen(p);
+    return s_open && !strncasecmp(s_openpath, p, n) && (!s_openpath[n] || s_openpath[n] == '/');
+}
 const uint16_t *music_art(int *version) { int v = s_artver; *version = v; return s_has_art ? s_art[v & 1] : NULL; }
 void music_status(music_status_t *o)
 {
@@ -163,6 +179,8 @@ static void read_tags(FILE *f, music_track_t *t)
     if (!t->artist[0]) strcpy(t->artist, "Unknown artist");
 }
 
+static int s_have;                                  /* tracks allocated */
+
 /* ---- library ------------------------------------------------------------- */
 static void scan_dir(const char *dir, int depth)
 {
@@ -237,7 +255,7 @@ static void seek_bytes(long at)
 static void close_track(void)
 {
     if (s_f) fclose(s_f);
-    s_f = NULL;
+    s_f = NULL; s_open = false;
 }
 
 static void load_art(const id3_t *id, const char *path)
@@ -271,8 +289,9 @@ static bool open_track(int i)
 {
     close_track();
     s_cur = i; s_pos = 0; s_dur = 0; s_done = 0; s_has_toc = false; s_failed = false;
+    snprintf(s_openpath, sizeof(s_openpath), "%s", s_track[i]->path); s_open = true;
     s_f = fopen(s_track[i]->path, "rb");
-    if (!s_f) { s_failed = true; return false; }
+    if (!s_f) { s_failed = true; s_open = false; return false; }
     id3_t id; id3_read(s_f, NULL, &id);
     load_art(&id, s_track[i]->path);
     fseek(s_f, 0, SEEK_END); s_size = ftell(s_f);
@@ -343,27 +362,47 @@ static void go(int dir, bool by_user)
 
 static void do_scan(void)
 {
+    s_stale = false;
     s_playing = false; close_track(); s_cur = -1; s_has_art = false; s_artver++;
     if (!s_track) s_track = anastasia_host_alloc(MUSIC_MAX_TRACKS * sizeof(*s_track));
     if (!s_order) s_order = anastasia_host_alloc(MUSIC_MAX_TRACKS * sizeof(*s_order));
     if (!s_in)    s_in    = anastasia_host_alloc(INBUF);
     if (!s_dec)   s_dec   = malloc(sizeof(*s_dec));
-    static int have; for (int i = 0; i < have; i++) free(s_track[i]);
-    have = 0; s_count = 0;
+    for (int i = 0; i < s_have; i++) free(s_track[i]);
+    s_have = 0; s_count = 0;
     const char *root = s_track && s_order && s_in && s_dec ? anastasia_host_card_mount() : NULL;
     if (!root) { s_lib = MUSIC_NO_CARD; return; }
     char p[64]; snprintf(p, sizeof(p), "%s/Music", root);
     scan_dir(p, 0);
     if (!s_count) scan_dir(root, 0);                                       /* no Music folder: look everywhere */
-    have = s_count;
-    qsort(s_track, (size_t)have, sizeof(*s_track), cmp_track);
+    s_have = s_count;
+    qsort(s_track, (size_t)s_have, sizeof(*s_track), cmp_track);
     make_order();
     s_lib = MUSIC_READY;
+}
+
+/* Play one file by path; one outside the Music folder joins the end of the list. */
+static void play_path(void)
+{
+    int i = 0;
+    while (i < s_count && strcasecmp(s_track[i]->path, s_want)) i++;
+    if (i == s_count) {
+        FILE *f = s_count < MUSIC_MAX_TRACKS ? fopen(s_want, "rb") : NULL;
+        music_track_t *t = f ? anastasia_host_alloc(sizeof(*t) + strlen(s_want) + 1) : NULL;
+        if (!t) { if (f) fclose(f); s_failed = true; return; }
+        memset(t, 0, sizeof(*t)); t->path = (char *)(t + 1); strcpy(t->path, s_want);
+        read_tags(f, t); fclose(f);
+        s_track[i] = t; s_order[i] = (uint16_t)i; s_have++; s_count++;
+    }
+    anastasia_host_audio_flush();
+    s_cur = i; make_order();
+    s_playing = open_track(i);
 }
 
 static void run_command(int op, int arg)
 {
     if (op == C_SCAN) { anastasia_host_audio_flush(); do_scan(); return; }
+    if (op == C_PATH && s_lib == MUSIC_READY) { play_path(); return; }
     if (s_lib != MUSIC_READY || !s_count) return;
     switch (op) {
     case C_PLAY:
@@ -392,6 +431,7 @@ static void run_command(int op, int arg)
 int music_step(int16_t *pcm, int *rate)
 {
     static bool held;
+    if (s_drop) { s_drop = false; anastasia_host_audio_flush(); s_playing = false; close_track(); }
     while (atomic_load(&s_qr) != atomic_load(&s_qw)) {
         unsigned r = atomic_load(&s_qr); int op = s_q[r % 16].op, arg = s_q[r % 16].arg;
         atomic_store(&s_qr, r + 1);

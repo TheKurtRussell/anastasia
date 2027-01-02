@@ -14,6 +14,7 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <sys/time.h>
 #include <Preferences.h>
 #include <WiFi.h>
 #include <LittleFS.h>
@@ -28,6 +29,7 @@
 #include "driver/ppa.h"                               /* hardware rotation engine */
 #include "anastasia_ui.h"
 #include "music.h"
+#include "files.h"
 
 /* ---------------------------------------------------------------------------
  * Orientation — landscape, battery in the RIGHT hand. M5GFX rotation 3 = 270.
@@ -427,8 +429,14 @@ static void sound_idle(void) {
  * off the SDMMC controller, which the C6 Wi-Fi link uses. 10 MHz is plenty
  * (MP3s need under 50 KB/s) and was the reliable speed in m5tab-macintosh. */
 extern "C" const char *anastasia_host_card_mount(void) {
-    static bool up = false;
-    if (up) SD.end();                       /* the card may have been swapped */
+    /* Music and Files share the card from their own threads. */
+    static SemaphoreHandle_t lock = xSemaphoreCreateMutex();
+    static bool up = false; static uint8_t sector[512];
+    struct Hold { Hold() { xSemaphoreTake(lock, portMAX_DELAY); } ~Hold() { xSemaphoreGive(lock); } } hold;
+    /* Still there? A pulled card loses power, so it stops answering even if it
+     * was pushed straight back in. Only then is it mounted again. */
+    if (up && SD.readRAW(sector, 0)) return "/sd";
+    if (up) SD.end();
     up = false;
     SPI.begin(43, 39, 44, 42);              /* SCK, MISO, MOSI, CS */
     for (int i = 0; i < 3 && !up; i++) {
@@ -436,6 +444,16 @@ extern "C" const char *anastasia_host_card_mount(void) {
         up = SD.begin(42, SPI, 10000000, "/sd", 5, false);      /* false: never format */
     }
     return up ? "/sd" : NULL;
+}
+extern "C" bool anastasia_host_card_space(uint64_t *total, uint64_t *freeb) {
+    *total = SD.totalBytes();
+    const uint64_t used = SD.usedBytes();
+    *freeb = *total > used ? *total - used : 0;
+    return *total > 0;
+}
+static void files_task(void *arg) {
+    (void)arg;
+    for (;;) if (!files_step()) vTaskDelay(pdMS_TO_TICKS(20));
 }
 extern "C" void anastasia_host_worker_yield(void) { vTaskDelay(1); }
 extern "C" void anastasia_host_audio_flush(void) {
@@ -589,6 +607,25 @@ static void scan_task(void *arg) {
     vTaskDelete(NULL);
 }
 
+/* Zone rules, not a fixed offset: alarms must stay right across daylight saving. */
+static const char *tz_rule(int tz) {
+    static const char *TZS[] = { "PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "CST6CDT,M3.2.0,M11.1.0",
+                                 "EST5EDT,M3.2.0,M11.1.0", "AST4ADT,M3.2.0,M11.1.0" };
+    return TZS[tz < -8 || tz > -4 ? 3 : tz + 8];
+}
+/* Start the system clock from the RTC, so files saved before Wi-Fi comes up get the right date. */
+static void system_clock_from_rtc(void) {
+    prefs.begin("anastasia", true); const int tz = prefs.getInt("tz", -5); prefs.end();
+    setenv("TZ", tz_rule(tz), 1); tzset();
+    anastasia_datetime_t d;
+    if (!anastasia_host_now(&d) || d.year < 2024 || d.year > 2099) return;
+    struct tm t = {};
+    t.tm_year = d.year - 1900; t.tm_mon = d.month - 1; t.tm_mday = d.day;
+    t.tm_hour = d.hour; t.tm_min = d.minute; t.tm_sec = d.second; t.tm_isdst = -1;
+    const timeval tv = { mktime(&t), 0 };
+    settimeofday(&tv, NULL);
+}
+
 static void wifi_task(void *arg) {
     (void)arg;
     g_wifi_status = 1;
@@ -624,11 +661,8 @@ static void wifi_task(void *arg) {
     snprintf(g_wifi_detail, sizeof(g_wifi_detail), "IP %s", WiFi.localIP().toString().c_str());
     g_wifi_status = 2;
 
-    /* Zone rules, not a fixed offset: alarms must stay right across daylight saving. */
-    static const char *TZS[] = { "PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "CST6CDT,M3.2.0,M11.1.0",
-                                 "EST5EDT,M3.2.0,M11.1.0", "AST4ADT,M3.2.0,M11.1.0" };
     sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);
-    configTzTime(TZS[tz < -8 || tz > -4 ? 3 : tz + 8], "pool.ntp.org", "time.nist.gov");
+    configTzTime(tz_rule(tz), "pool.ntp.org", "time.nist.gov");
     /* Wait for a fresh answer; on a re-sync the system clock is already plausible. */
     bool synced = false; t0 = millis();
     while (!(synced = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) && millis() - t0 < 12000)
@@ -783,6 +817,7 @@ void setup(void) {
     g_tone     = prefs.getInt("tone", 0);
     prefs.end();
     seed_rtc_if_unset();
+    system_clock_from_rtc();
     g_temp_c = temperatureRead();   /* install + seed the sensor on the main
                                        thread, then sample it off-thread */
     xTaskCreatePinnedToCore(temp_task, "temp", 4096, NULL, 1, NULL, 0);
@@ -801,6 +836,7 @@ void setup(void) {
         M5.Speaker.config(sc);
     }
     g_spk_lock = xSemaphoreCreateMutex();
+    xTaskCreatePinnedToCore(files_task, "files", 24 * 1024, NULL, 1, NULL, 0);   /* below music, so copies never make it skip */
     xTaskCreatePinnedToCore(music_task, "music", 40 * 1024, NULL, 3, NULL, 0);
 
     lv_init();
